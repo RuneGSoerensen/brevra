@@ -6,5 +6,8 @@
     "client",
     "server"
   ],
-  "scripts": {}
+  "scripts": {},
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
 }
