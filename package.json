@@ -6,8 +6,14 @@
     "client",
     "server"
   ],
-  "scripts": {},
+  "scripts": {
+    "dev": "concurrently -n client,server \"npm run dev -w client\" \"npm run dev -w server\"",
+    "build": "npm run build -w client && npm run build -w server"
+  },
   "allowScripts": {
     "esbuild@0.28.2": true
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
   }
 }
