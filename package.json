@@ -1,0 +1,10 @@
+{
+  "name": "brevra",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {}
+}
