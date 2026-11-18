@@ -2,7 +2,7 @@
 
 @font-face {
   font-family: Inter;
-  src: url('/assets/fonts/InterVariable.woff2') format('woff2');
+  src: url("/assets/fonts/InterVariable.woff2") format("woff2");
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
@@ -21,11 +21,28 @@
   --color-muted: #617b87;
   --color-panel: #f5f9fb;
   --color-line: #dce8ec;
+  --color-selected: #e1f6ee;
+  --color-selected-border: #65dabf;
+  --color-mint-ink: #156b5b;
+  --color-danger: #b74b46;
   --shadow-card: 0 5px 16px rgb(13 46 56 / 6%);
+  --shadow-selected: 0 8px 22px rgb(13 46 56 / 10%);
 }
 
 @layer base {
-  body { margin: 0; min-width: 320px; color: var(--color-ink); background: white; }
-  a:focus-visible, button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; }
-  aside a:focus-visible { outline-color: var(--color-mint-bright); }
+  body {
+    margin: 0;
+    min-width: 320px;
+    color: var(--color-ink);
+    background: white;
+  }
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 3px;
+  }
+  aside a:focus-visible {
+    outline-color: var(--color-mint-bright);
+  }
 }
