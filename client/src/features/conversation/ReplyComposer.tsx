@@ -1,0 +1,53 @@
+import { DesignIcon } from "../../components/ui/DesignIcon";
+
+type Props = {
+  draft: string;
+  hasAiDraft: boolean;
+  onChange: (draft: string) => void;
+  onSend: () => void;
+};
+
+export function ReplyComposer({ draft, hasAiDraft, onChange, onSend }: Props) {
+  return (
+    <form
+      aria-label="Manuelt svar"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSend();
+      }}
+      className="shrink-0 border-t border-line bg-white px-5 pt-[13px] pb-[max(12px,env(safe-area-inset-bottom))] xl:bg-panel xl:p-[17px]"
+    >
+      {hasAiDraft && (
+        <button
+          type="button"
+          disabled
+          title="Ai-svar"
+          className="mb-2 flex h-12 w-full items-center justify-center rounded-[12px] bg-primary text-[14px] leading-5 font-semibold text-white opacity-60 xl:hidden"
+        >
+          Gennemse AI-forslag
+        </button>
+      )}
+
+      <div className="flex gap-2 rounded-[12px] border border-line bg-panel p-[11px] shadow-card focus-within:ring-2 focus-within:ring-primary xl:bg-white">
+        <textarea
+          id="manual-reply"
+          value={draft}
+          onChange={(event) => onChange(event.target.value)}
+          rows={2}
+          aria-label="Skriv et svar"
+          placeholder="Skriv en besked ..."
+          className="min-h-[44px] min-w-0 flex-1 resize-none bg-transparent text-[12px] leading-[20px] text-ink outline-none placeholder:text-muted focus-visible:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!draft.trim()}
+          aria-label="Send svar"
+          title="Send beskeden"
+          className="flex size-11 shrink-0 items-start justify-center self-end"
+        >
+          <DesignIcon name="send" />
+        </button>
+      </div>
+    </form>
+  );
+}

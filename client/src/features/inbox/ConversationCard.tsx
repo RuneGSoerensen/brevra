@@ -37,9 +37,11 @@ export function ConversationCard({
 
   return (
     <button
+      id={`conversation-${conversation.id}`}
       type="button"
       onClick={() => onSelect(conversation.id)}
       aria-pressed={selected}
+      aria-controls="conversation-panel"
       className={`relative flex min-h-[78px] w-full items-center gap-[10px] rounded-[12px] border px-[10px] py-[5px] text-left transition-colors xl:min-h-[98px] xl:items-start xl:gap-[9px] xl:rounded-[13px] xl:p-[11px] ${selected ? "border-selected-border bg-selected shadow-selected" : "border-line bg-white hover:bg-panel"}`}
     >
       <span className="flex size-[36px] shrink-0 items-center justify-center rounded-[10px] border border-line bg-white xl:size-[31px] xl:rounded-[9px]">
@@ -103,6 +105,7 @@ export function ConversationCard({
           · {conversationStatus(conversation)}
         </span>
         <span className="truncate text-[11px] leading-4 text-muted">
+          {message?.delivery === "mock" ? "Du (demo): " : ""}
           {message?.body ?? "Ingen beskeder endnu"}
         </span>
       </span>

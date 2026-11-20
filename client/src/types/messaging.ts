@@ -12,6 +12,8 @@ export type Message = {
   direction: "incoming" | "outgoing";
   body: string;
   sentAt: string;
+  // Only locally appended demo messages have this marker; it is not delivery.
+  delivery?: "mock";
 };
 
 export type Conversation = {
