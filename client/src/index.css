@@ -18,8 +18,9 @@
   --color-mint-soft: #e8f9f3;
   --color-primary: #116c61;
   --color-ink: #15343d;
-  --color-muted: #617b87;
+  --color-muted: #526b77;
   --color-panel: #f5f9fb;
+  --color-workspace: #f3f8f9;
   --color-line: #dce8ec;
   --color-selected: #e1f6ee;
   --color-selected-border: #65dabf;
@@ -38,7 +39,8 @@
   }
   a:focus-visible,
   button:focus-visible,
-  input:focus-visible {
+  input:focus-visible,
+  textarea:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 3px;
   }

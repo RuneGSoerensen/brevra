@@ -6,6 +6,8 @@ const assets = {
   check: ["BrevraV4IconNavCheck", 19, 24],
   settings: ["BrevraV4IconNavSettings", 19, 24],
   search: ["BrevraV4IconNavSearch", 17, 24],
+  send: ["BrevraV4IconNavSend", 18, 24],
+  chevron: ["BrevraV4IconNavChevron", 20, 24],
   mobileSettings: ["MobileSettingsGear", 20, 20],
   mobileSettingsBottom: ["MobileSettingsGearBottom", 19, 19],
   email: ["BrevraV4BrandEmail", 20, 24],
