@@ -18,7 +18,7 @@ export function AiDraftCard({
     <article
       id="ai-reply-card"
       aria-label="AI-forslag til svar"
-      className="flex max-h-[300px] shrink-0 flex-col gap-[13px] overflow-y-auto overscroll-contain rounded-[15px] border border-line bg-white p-[17px] shadow-card xl:max-h-[420px] xl:gap-3 xl:rounded-[14px] xl:p-4"
+      className="flex min-h-[clamp(0px,calc(100dvh-544px),300px)] max-h-[300px] shrink-0 flex-col gap-[13px] overflow-y-auto overscroll-contain rounded-[15px] border border-line bg-white p-[17px] shadow-card xl:min-h-[clamp(0px,calc(100dvh-520px),420px)] xl:max-h-[420px] xl:gap-3 xl:rounded-[14px] xl:p-4"
     >
       <div className="flex items-center justify-between gap-2 text-[10px] leading-[15px] font-semibold text-muted xl:text-[11px] xl:leading-4">
         <h2>AI-FORSLAG TIL SVAR</h2>

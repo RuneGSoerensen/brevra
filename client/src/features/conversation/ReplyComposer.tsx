@@ -43,14 +43,14 @@ export function ReplyComposer({
           rows={2}
           aria-label="Skriv et svar"
           placeholder="Skriv en besked ..."
-          className="min-h-[44px] min-w-0 flex-1 resize-none bg-transparent text-[12px] leading-[20px] text-ink outline-none placeholder:text-muted focus-visible:outline-none"
+          className="min-h-[44px] min-w-0 flex-1 resize-none bg-transparent text-base xl:text-[12px] leading-[20px] text-ink outline-none placeholder:text-muted focus-visible:outline-none"
         />
         <button
           type="submit"
           disabled={!draft.trim()}
           aria-label="Send svar"
           title="Send beskeden"
-          className="flex size-11 shrink-0 items-start justify-center self-end"
+          className="flex size-11 shrink-0 items-start justify-center self-end rounded-lg disabled:opacity-50"
         >
           <DesignIcon name="send" />
         </button>

@@ -47,6 +47,8 @@
     outline: 2px solid var(--color-primary);
     outline-offset: 3px;
   }
+  aside button:focus-visible,
+  nav.bg-deep button:focus-visible,
   aside a:focus-visible {
     outline-color: var(--color-mint-bright);
   }

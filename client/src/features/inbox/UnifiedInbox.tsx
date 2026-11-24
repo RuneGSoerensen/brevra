@@ -6,7 +6,13 @@ import { InboxFilters } from "./InboxFilters";
 import { filterConversations, inboxCounts } from "./inboxUtils";
 import type { InboxFilter } from "./inboxUtils";
 
+import { channels, navigationItems, type InboxScope } from "../../components/layout/navigation";
+
 type Props = {
+  scope: InboxScope;
+  filter: InboxFilter;
+  onFilterChange: (filter: InboxFilter) => void;
+  onResetScope: () => void;
   conversations: readonly Conversation[];
   selectedConversationId: string | null;
   onSelectConversation: (id: string) => void;
@@ -15,23 +21,24 @@ type Props = {
 
 export function UnifiedInbox({
   conversations,
+  scope, filter, onFilterChange, onResetScope,
   selectedConversationId,
   onSelectConversation,
   now,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<InboxFilter>("priority");
   const visibleConversations = filterConversations(
     conversations,
     query,
     filter,
+    scope,
   );
   const counts = inboxCounts(conversations);
 
   return (
     <section
       aria-labelledby="inbox-title"
-      className="relative flex h-full min-h-0 flex-col bg-white"
+      className="relative flex flex-1 min-h-0 flex-col bg-white"
     >
       <header className="shrink-0 px-5 pt-[17px] xl:min-h-[188px] xl:border-b xl:border-line xl:px-[15px] xl:pt-[15px]">
         <h1
@@ -60,7 +67,12 @@ export function UnifiedInbox({
             className="h-full min-w-0 flex-1 bg-transparent text-[13px] leading-[19px] text-ink outline-none placeholder:text-muted focus-visible:outline-none xl:text-[12px] xl:leading-[17px]"
           />
         </label>
-        <InboxFilters value={filter} onChange={setFilter} />
+        {scope !== "inbox" && (
+          <button type="button" onClick={onResetScope} className="mt-2 rounded-lg bg-mint-soft px-3 py-1 text-xs text-primary">
+            {[...navigationItems, ...channels].find(item => item.id === scope)?.label} &middot; Fjern filter
+          </button>
+        )}
+        <InboxFilters value={filter} onChange={onFilterChange} />
         <h2 className="mt-4 text-[10px] leading-[15px] font-semibold text-muted xl:mt-[10px]">
           SENESTE HENVENDELSER
         </h2>
@@ -99,7 +111,8 @@ export function UnifiedInbox({
               type="button"
               onClick={() => {
                 setQuery("");
-                setFilter("all");
+                onResetScope();
+                onFilterChange("all");
               }}
               className="mt-3 rounded-lg bg-mint-soft px-3 py-2 font-semibold text-primary"
             >

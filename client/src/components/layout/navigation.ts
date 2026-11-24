@@ -1,7 +1,8 @@
 import type { IconName } from "../ui/DesignIcon";
 
 export type WorkspaceView = "inbox" | "conversation" | "assistant";
-type NavigationItem = { id: string; label: string; icon: IconName };
+export type InboxScope = "inbox" | "needs-reply" | "drafts" | "processed" | import("../../types/messaging").Channel;
+type NavigationItem = { id: InboxScope; label: string; icon: IconName };
 
 export const navigationItems: NavigationItem[] = [
   { id: "inbox", label: "Indbakke", icon: "inbox" },

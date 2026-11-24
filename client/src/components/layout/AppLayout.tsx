@@ -8,7 +8,8 @@ import { inboxCounts } from "../../features/inbox/inboxUtils";
 import { MobileInboxHeader } from "./MobileInboxHeader";
 import { MobileNavigation } from "./MobileNavigation";
 import { Sidebar } from "./Sidebar";
-import type { WorkspaceView } from "./navigation";
+import type { InboxFilter } from "../../features/inbox/inboxUtils";
+import type { InboxScope, WorkspaceView } from "./navigation";
 import { ConversationPanel } from "../../features/conversation/ConversationPanel";
 import {
   conversationReducer,
@@ -16,6 +17,12 @@ import {
 } from "../../features/conversation/conversationState";
 
 export function AppLayout() {
+  const [scope, setScope] = useState<InboxScope>("inbox");
+  const [filter, setFilter] = useState<InboxFilter>("priority");
+  function selectScope(next: InboxScope) {
+    setScope(next);
+    setFilter(next === "inbox" ? "priority" : "all");
+  }
   const [mobileView, setMobileView] = useState<WorkspaceView>("inbox");
   const [state, dispatch] = useReducer(
     conversationReducer,
@@ -105,28 +112,33 @@ export function AppLayout() {
         Gå til indhold
       </a>
       <div className="h-dvh overflow-hidden xl:grid xl:grid-cols-[190px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
-        <Sidebar counts={counts} />
+        <Sidebar counts={counts} scope={scope} onScopeChange={selectScope} />
         <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
-          {mobileView === "inbox" && <MobileInboxHeader />}
           <main
             id="workspace"
             tabIndex={-1}
-            className="min-h-0 flex-1 overflow-hidden xl:grid xl:grid-cols-[336px_minmax(0,1fr)_400px] xl:grid-rows-[minmax(0,1fr)]"
+            className="min-h-0 flex-1 overflow-hidden md:grid md:grid-cols-[minmax(300px,38%)_minmax(0,1fr)] xl:grid-cols-[minmax(280px,336fr)_minmax(0,514fr)_minmax(320px,400fr)] md:grid-rows-[minmax(0,1fr)]"
           >
             <div
               id="inbox"
-              className={`${mobileView === "inbox" ? "block" : "hidden"} h-full min-h-0 min-w-0 overflow-hidden border-line xl:block xl:border-r`}
+              className={`${mobileView === "inbox" ? "flex" : "hidden"} h-full min-h-0 min-w-0 flex-col overflow-hidden border-line md:flex md:border-r`}
             >
+              <MobileInboxHeader />
               <UnifiedInbox
+                scope={scope}
+                filter={filter}
+                onFilterChange={setFilter}
+                onResetScope={() => setScope("inbox")}
                 conversations={state.conversations}
                 selectedConversationId={state.selectedConversationId}
                 onSelectConversation={selectConversation}
                 now={state.now}
               />
+              <MobileNavigation view={mobileView} onViewChange={setMobileView} />
             </div>
             <div
               id="conversation-panel"
-              className={`${mobileView === "conversation" ? "block" : "hidden"} h-full min-h-0 min-w-0 overflow-hidden border-r border-line xl:block`}
+              className={`${mobileView === "conversation" ? "block" : "hidden"} h-full min-h-0 min-w-0 overflow-hidden border-r border-line ${mobileView === "assistant" ? "" : "md:block"} xl:block`}
             >
               <ConversationPanel
                 conversation={selectedConversation}
@@ -161,9 +173,6 @@ export function AppLayout() {
               />
             </div>
           </main>
-          {mobileView === "inbox" && (
-            <MobileNavigation view={mobileView} onViewChange={setMobileView} />
-          )}
         </div>
       </div>
     </>

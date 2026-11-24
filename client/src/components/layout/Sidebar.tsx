@@ -1,10 +1,12 @@
 import { Brand } from "./Brand";
-import { channels, navigationItems } from "./navigation";
+import { channels, navigationItems, type InboxScope } from "./navigation";
 import { DesignIcon } from "../ui/DesignIcon";
 
 export function Sidebar({
-  counts,
+  counts, scope, onScopeChange,
 }: {
+  scope: InboxScope;
+  onScopeChange: (scope: InboxScope) => void;
   counts: { needsReply: number; drafts: number };
 }) {
   return (
@@ -24,13 +26,12 @@ export function Sidebar({
                 ? counts.drafts
                 : undefined;
           return (
-            <a
+            <button
+              type="button"
               key={id}
-              href={id === "inbox" ? "#inbox" : undefined}
-              aria-disabled={id !== "inbox" || undefined}
-              title={id !== "inbox" ? "Kommer senere" : undefined}
-              aria-current={id === "inbox" ? "page" : undefined}
-              className={`flex h-[42px] shrink-0 items-center gap-[9px] rounded-[12px] px-[10px] text-[12px] leading-[17px] transition-colors hover:bg-deep-active ${id === "inbox" ? "bg-deep-active font-semibold text-mint-bright" : ""}`}
+              onClick={() => onScopeChange(id)}
+              aria-pressed={scope === id}
+              className={`flex h-[42px] shrink-0 items-center gap-[9px] rounded-[12px] px-[10px] text-[12px] leading-[17px] transition-colors hover:bg-deep-active ${scope === id ? "bg-deep-active font-semibold text-mint-bright" : ""}`}
             >
               <DesignIcon name={icon} />
               <span>{label}</span>
@@ -42,7 +43,7 @@ export function Sidebar({
                   {count}
                 </span>
               )}
-            </a>
+            </button>
           );
         })}
       </nav>
@@ -56,16 +57,17 @@ export function Sidebar({
         <ul className="flex flex-col gap-[5px]">
           {channels.map(({ id, label, icon }) => (
             <li key={id}>
-              <a
-                aria-disabled="true"
-                title="Kanalfiltre kommer senere"
-                className="flex h-[36px] items-center gap-[9px] rounded-[9px] p-[2px] text-[12px] leading-[17px] transition-colors hover:bg-deep-active"
+              <button
+                type="button"
+                onClick={() => onScopeChange(id)}
+                aria-pressed={scope === id}
+                className="flex w-full aria-pressed:bg-deep-active aria-pressed:text-mint-bright h-[36px] items-center gap-[9px] rounded-[9px] p-[2px] text-[12px] leading-[17px] transition-colors hover:bg-deep-active"
               >
                 <span className="flex size-[29px] shrink-0 items-center justify-center rounded-[9px] border border-line bg-white">
                   <DesignIcon name={icon} />
                 </span>
                 {label}
-              </a>
+              </button>
             </li>
           ))}
         </ul>
