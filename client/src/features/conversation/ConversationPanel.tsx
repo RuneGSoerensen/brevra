@@ -11,6 +11,7 @@ type Props = {
   onDraftChange: (draft: string) => void;
   onSend: () => void;
   onBack: () => void;
+  onShowAssistant: () => void;
 };
 
 export function ConversationPanel({
@@ -21,6 +22,7 @@ export function ConversationPanel({
   onDraftChange,
   onSend,
   onBack,
+  onShowAssistant,
 }: Props) {
   if (!conversation) {
     return (
@@ -66,6 +68,7 @@ export function ConversationPanel({
         hasAiDraft={conversation.hasAiDraft}
         onChange={onDraftChange}
         onSend={onSend}
+        onShowAssistant={onShowAssistant}
       />
     </section>
   );

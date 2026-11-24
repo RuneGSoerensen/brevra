@@ -39,6 +39,7 @@ export function MessageBubble({
       </p>
       {message.delivery === "mock" && (
         <p className="mt-2 text-[10px] leading-[15px] font-semibold text-mint-ink">
+          {message.aiDraftId ? "Godkendt AI-forslag · " : ""}
           Kun lokalt · Ikke sendt til platformen
         </p>
       )}

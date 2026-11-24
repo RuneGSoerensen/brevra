@@ -1,5 +1,7 @@
 import type { Channel, Conversation } from "../../types/messaging";
 
+import type { InboxScope } from "../../components/layout/navigation";
+
 export type InboxFilter = "priority" | "all" | "unanswered";
 
 export const channelLabels: Record<Channel, string> = {
@@ -30,10 +32,15 @@ export function filterConversations(
   conversations: readonly Conversation[],
   query: string,
   filter: InboxFilter,
+  scope: InboxScope = "inbox",
 ) {
   const words = normalize(query).split(/\s+/).filter(Boolean);
   return conversations
     .filter((conversation) => {
+      if (scope === "needs-reply" && !conversation.needsReply) return false;
+      if (scope === "drafts" && !conversation.hasAiDraft) return false;
+      if (scope === "processed" && conversation.status !== "resolved") return false;
+      if (!["inbox", "needs-reply", "drafts", "processed"].includes(scope) && scope !== conversation.channel) return false;
       if (filter === "priority" && !conversation.isPriority) return false;
       if (filter === "unanswered" && !conversation.needsReply) return false;
       const searchable = normalize(
