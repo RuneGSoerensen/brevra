@@ -14,6 +14,7 @@ export type Message = {
   sentAt: string;
   // Only locally appended demo messages have this marker; it is not delivery.
   delivery?: "mock";
+  aiDraftId?: string;
 };
 
 export type Conversation = {

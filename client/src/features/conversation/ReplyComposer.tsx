@@ -5,9 +5,16 @@ type Props = {
   hasAiDraft: boolean;
   onChange: (draft: string) => void;
   onSend: () => void;
+  onShowAssistant: () => void;
 };
 
-export function ReplyComposer({ draft, hasAiDraft, onChange, onSend }: Props) {
+export function ReplyComposer({
+  draft,
+  hasAiDraft,
+  onChange,
+  onSend,
+  onShowAssistant,
+}: Props) {
   return (
     <form
       aria-label="Manuelt svar"
@@ -20,9 +27,9 @@ export function ReplyComposer({ draft, hasAiDraft, onChange, onSend }: Props) {
       {hasAiDraft && (
         <button
           type="button"
-          disabled
+          onClick={onShowAssistant}
           title="Ai-svar"
-          className="mb-2 flex h-12 w-full items-center justify-center rounded-[12px] bg-primary text-[14px] leading-5 font-semibold text-white opacity-60 xl:hidden"
+          className="mb-2 flex h-12 w-full items-center justify-center rounded-[12px] bg-primary text-[14px] leading-5 font-semibold text-white xl:hidden"
         >
           Gennemse AI-forslag
         </button>

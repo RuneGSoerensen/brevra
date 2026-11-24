@@ -26,8 +26,11 @@
   --color-selected-border: #65dabf;
   --color-mint-ink: #156b5b;
   --color-danger: #b74b46;
+  --color-warning: #fff4df;
+  --color-warning-text: #925918;
   --shadow-card: 0 5px 16px rgb(13 46 56 / 6%);
   --shadow-selected: 0 8px 22px rgb(13 46 56 / 10%);
+  --shadow-action: 0 7px 16px rgb(15 94 82 / 21%);
 }
 
 @layer base {

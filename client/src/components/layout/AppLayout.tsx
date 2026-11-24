@@ -1,11 +1,13 @@
 import { useReducer, useState } from "react";
 import { mockConversations, mockInboxNow } from "../../data/mockConversations";
+import { mockAiSuggestions } from "../../data/mockAiSuggestions";
+import type { AiDraftCommand } from "../../types/ai";
+import { AiAssistantPanel } from "../../features/assistant/AiAssistantPanel";
 import { UnifiedInbox } from "../../features/inbox/UnifiedInbox";
 import { inboxCounts } from "../../features/inbox/inboxUtils";
 import { MobileInboxHeader } from "./MobileInboxHeader";
 import { MobileNavigation } from "./MobileNavigation";
 import { Sidebar } from "./Sidebar";
-import { WorkspacePlaceholder } from "./WorkspacePlaceholder";
 import type { WorkspaceView } from "./navigation";
 import { ConversationPanel } from "../../features/conversation/ConversationPanel";
 import {
@@ -17,7 +19,11 @@ export function AppLayout() {
   const [mobileView, setMobileView] = useState<WorkspaceView>("inbox");
   const [state, dispatch] = useReducer(
     conversationReducer,
-    { conversations: mockConversations, now: mockInboxNow },
+    {
+      conversations: mockConversations,
+      now: mockInboxNow,
+      aiSuggestions: mockAiSuggestions,
+    },
     createConversationState,
   );
   const selectedConversation =
@@ -25,6 +31,35 @@ export function AppLayout() {
       (conversation) => conversation.id === state.selectedConversationId,
     ) ?? null;
   const counts = inboxCounts(state.conversations);
+  const aiDraft = state.aiDrafts[state.selectedConversationId ?? ""] ?? null;
+
+  function mockMessageMetadata() {
+    return {
+      messageId: crypto.randomUUID(),
+      sentAt: new Date(
+        Math.max(Date.now(), Date.parse(state.now)),
+      ).toISOString(),
+    };
+  }
+
+  function handleAiCommand(command: AiDraftCommand) {
+    if (selectedConversation && aiDraft)
+      dispatch({
+        ...command,
+        conversationId: selectedConversation.id,
+        draftId: aiDraft.id,
+      });
+  }
+
+  function approveAiReply() {
+    if (selectedConversation && aiDraft)
+      dispatch({
+        type: "aiApprove",
+        conversationId: selectedConversation.id,
+        draftId: aiDraft.id,
+        ...mockMessageMetadata(),
+      });
+  }
 
   function selectConversation(conversationId: string) {
     dispatch({ type: "select", conversationId });
@@ -58,10 +93,7 @@ export function AppLayout() {
     dispatch({
       type: "sendMock",
       conversationId: selectedConversation.id,
-      messageId: crypto.randomUUID(),
-      sentAt: new Date(
-        Math.max(Date.now(), Date.parse(state.now)),
-      ).toISOString(),
+      ...mockMessageMetadata(),
     });
   }
   return (
@@ -75,7 +107,7 @@ export function AppLayout() {
       <div className="h-dvh overflow-hidden xl:grid xl:grid-cols-[190px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
         <Sidebar counts={counts} />
         <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
-          {mobileView !== "conversation" && <MobileInboxHeader />}
+          {mobileView === "inbox" && <MobileInboxHeader />}
           <main
             id="workspace"
             tabIndex={-1}
@@ -104,24 +136,32 @@ export function AppLayout() {
                 onDraftChange={updateDraft}
                 onSend={sendMockReply}
                 onBack={backToInbox}
+                onShowAssistant={() => setMobileView("assistant")}
               />
             </div>
             <div
-              className={`${mobileView === "assistant" ? "block" : "hidden"} h-full min-h-0 min-w-0 overflow-y-auto xl:block`}
+              id="assistant-panel"
+              className={`${mobileView === "assistant" ? "block" : "hidden"} h-full min-h-0 min-w-0 overflow-hidden xl:block`}
             >
-              <WorkspacePlaceholder
-                title="Svarassistent"
-                description="AI hjælper dig med at forberede et svar."
-                assistant
-              >
-                Her kommer dit AI-forslag til svar.
-                <p className="mt-3">
-                  AI sender ikke beskeder uden din godkendelse.
-                </p>
-              </WorkspacePlaceholder>
+              <AiAssistantPanel
+                conversation={selectedConversation}
+                draft={aiDraft}
+                suggestion={
+                  state.aiSuggestions[state.selectedConversationId ?? ""] ??
+                  null
+                }
+                active={mobileView === "assistant"}
+                onCommand={handleAiCommand}
+                onApprove={approveAiReply}
+                onBack={() =>
+                  selectedConversation
+                    ? setMobileView("conversation")
+                    : backToInbox()
+                }
+              />
             </div>
           </main>
-          {mobileView !== "conversation" && (
+          {mobileView === "inbox" && (
             <MobileNavigation view={mobileView} onViewChange={setMobileView} />
           )}
         </div>
