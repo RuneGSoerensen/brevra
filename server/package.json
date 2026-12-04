@@ -8,7 +8,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "db:check": "npm run build && node dist/check-db.js",
-    "test": "npm run build && node --test dist/auth.test.js"
+    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js"
   },
   "keywords": [],
   "author": "",

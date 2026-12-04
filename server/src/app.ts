@@ -1,8 +1,14 @@
 import express from "express";
 import { requireAuth, type VerifyAccessToken } from "./auth.js";
+import { workspaceRoutes } from "./workspace-routes.js";
+import { workspaceStore } from "./workspaces.js";
 
-export function createApp(verifyAccessToken?: VerifyAccessToken) {
+export function createApp(
+  verifyAccessToken?: VerifyAccessToken,
+  store = workspaceStore(),
+) {
   const app = express();
+  app.use("/api/workspaces", workspaceRoutes(verifyAccessToken, store));
   app.use(express.json());
 
   app.get("/api/health", (_req, res) => {
