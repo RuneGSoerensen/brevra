@@ -4,16 +4,18 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "npm run build && concurrently --kill-others -n typescript,express \"tsc --watch --preserveWatchOutput\" \"node --watch dist/index.js\"",
     "build": "tsc",
     "start": "node dist/index.js",
-    "db:check": "npm run build && node dist/check-db.js"
+    "db:check": "npm run build && node dist/check-db.js",
+    "test": "npm run build && node --test dist/auth.test.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
     "express": "^5.3.0",
     "pg": "8.23.1"
   },

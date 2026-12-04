@@ -111,7 +111,7 @@ export function AppLayout() {
       >
         Gå til indhold
       </a>
-      <div className="h-dvh overflow-hidden xl:grid xl:grid-cols-[190px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
+      <div className="h-full overflow-hidden xl:grid xl:grid-cols-[190px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
         <Sidebar counts={counts} scope={scope} onScopeChange={selectScope} />
         <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
           <main
@@ -134,7 +134,10 @@ export function AppLayout() {
                 onSelectConversation={selectConversation}
                 now={state.now}
               />
-              <MobileNavigation view={mobileView} onViewChange={setMobileView} />
+              <MobileNavigation
+                view={mobileView}
+                onViewChange={setMobileView}
+              />
             </div>
             <div
               id="conversation-panel"

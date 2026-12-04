@@ -3,7 +3,9 @@ import { channels, navigationItems, type InboxScope } from "./navigation";
 import { DesignIcon } from "../ui/DesignIcon";
 
 export function Sidebar({
-  counts, scope, onScopeChange,
+  counts,
+  scope,
+  onScopeChange,
 }: {
   scope: InboxScope;
   onScopeChange: (scope: InboxScope) => void;
@@ -12,7 +14,7 @@ export function Sidebar({
   return (
     <aside
       aria-label="Brevra navigation"
-      className="hidden h-dvh flex-col overflow-y-auto bg-deep pl-[10px] text-sidebar-text xl:flex"
+      className="hidden h-full flex-col overflow-y-auto bg-deep pl-[10px] text-sidebar-text xl:flex"
     >
       <div className="text-white">
         <Brand />
