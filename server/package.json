@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "npm run build && concurrently --kill-others -n typescript,express \"tsc --watch --preserveWatchOutput\" \"node --watch dist/index.js\"",
     "build": "tsc",
     "start": "node dist/index.js",
     "db:check": "npm run build && node dist/check-db.js",
