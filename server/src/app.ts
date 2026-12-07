@@ -2,13 +2,20 @@ import express from "express";
 import { requireAuth, type VerifyAccessToken } from "./auth.js";
 import { workspaceRoutes } from "./workspace-routes.js";
 import { workspaceStore } from "./workspaces.js";
+import { conversationStore } from "./conversations.js";
+import { messageStore } from "./messages.js";
 
 export function createApp(
   verifyAccessToken?: VerifyAccessToken,
   store = workspaceStore(),
+  conversations = conversationStore(),
+  messages = messageStore(),
 ) {
   const app = express();
-  app.use("/api/workspaces", workspaceRoutes(verifyAccessToken, store));
+  app.use(
+    "/api/workspaces",
+    workspaceRoutes(verifyAccessToken, store, conversations, messages),
+  );
   app.use(express.json());
 
   app.get("/api/health", (_req, res) => {

@@ -2,7 +2,9 @@ import express, { type ErrorRequestHandler } from "express";
 import { requireAuth, type VerifyAccessToken } from "./auth.js";
 import type { workspaceStore } from "./workspaces.js";
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+import { conversationRoutes, uuid } from "./conversation-routes.js";
+import type { conversationStore } from "./conversations.js";
+import type { messageStore } from "./messages.js";
 
 function workspaceName(body: unknown): string | null {
   if (
@@ -22,6 +24,8 @@ function workspaceName(body: unknown): string | null {
 export function workspaceRoutes(
   verify: VerifyAccessToken | undefined,
   store: ReturnType<typeof workspaceStore>,
+  conversations: ReturnType<typeof conversationStore>,
+  messages: ReturnType<typeof messageStore>,
 ) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -29,6 +33,7 @@ export function workspaceRoutes(
     next();
   });
   router.use(requireAuth(verify));
+  router.use("/:workspaceId/conversations", conversationRoutes(store, conversations, messages));
 
   router.get("/", async (req, res) => {
     res.json(await store.listOwned(req.authUser!.id));
