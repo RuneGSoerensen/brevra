@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
   auth,
@@ -17,6 +17,7 @@ export function useAuth() {
   const [attempt, retry] = useState(0);
   const token = session?.access_token;
   const expiresAt = session?.expires_at;
+  const reverify = useCallback(() => retry((value) => value + 1), []);
 
   useEffect(() => {
     if (!auth) return;
@@ -83,6 +84,6 @@ export function useAuth() {
       verification.user.id === session.user.id
         ? verification.user
         : undefined,
-    retry: () => retry((value) => value + 1),
+    retry: reverify,
   };
 }
