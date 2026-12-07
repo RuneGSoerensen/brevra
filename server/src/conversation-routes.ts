@@ -1,0 +1,94 @@
+import express from "express";
+import type { Page } from "./conversation-types.js";
+import type { conversationStore } from "./conversations.js";
+import type { messageStore } from "./messages.js";
+import type { workspaceStore } from "./workspaces.js";
+
+export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function pagination(query: express.Request["query"]): Page | null {
+  const { limit = "25", offset = "0" } = query;
+  if (
+    typeof limit !== "string" ||
+    typeof offset !== "string" ||
+    !/^\d+$/.test(limit) ||
+    !/^\d+$/.test(offset)
+  )
+    return null;
+  const page = { limit: Number(limit), offset: Number(offset) };
+  return page.limit >= 1 &&
+    page.limit <= 50 &&
+    Number.isSafeInteger(page.offset)
+    ? page
+    : null;
+}
+
+export function conversationRoutes(
+  workspaces: ReturnType<typeof workspaceStore>,
+  conversations: ReturnType<typeof conversationStore>,
+  messages: ReturnType<typeof messageStore>,
+) {
+  const router = express.Router({ mergeParams: true });
+  router.use<{ workspaceId: string }>((req, res, next) => {
+    if (!uuid.test(req.params.workspaceId)) {
+      res.status(400).json({ error: "Invalid workspace ID" });
+      return;
+    }
+    next();
+  });
+  router.param("conversationId", async (req, res, next, id: string) => {
+    if (!uuid.test(id)) {
+      res.status(400).json({ error: "Invalid conversation ID" });
+      return;
+    }
+    const conversation = await conversations.find(
+      String(req.params.workspaceId),
+      req.authUser!.id,
+      id,
+    );
+    if (!conversation) {
+      res.status(404).json({ error: "Conversation not found" });
+      return;
+    }
+    res.locals.conversation = conversation;
+    next();
+  });
+
+  router.get<{ workspaceId: string }>("/", async (req, res) => {
+    const page = pagination(req.query);
+    if (!page) {
+      res.status(400).json({ error: "Invalid pagination" });
+      return;
+    }
+    const { workspaceId } = req.params;
+    const ownerId = req.authUser!.id;
+    if (!(await workspaces.findOwned(workspaceId, ownerId))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    res.json(await conversations.list(workspaceId, ownerId, page));
+  });
+  router.get("/:conversationId", (_req, res) => {
+    res.json(res.locals.conversation);
+  });
+  router.get<{ workspaceId: string; conversationId: string }>(
+    "/:conversationId/messages",
+    async (req, res) => {
+      const page = pagination(req.query);
+      if (!page) {
+        res.status(400).json({ error: "Invalid pagination" });
+        return;
+      }
+      const { workspaceId, conversationId } = req.params;
+      res.json(
+        await messages.list(
+          workspaceId,
+          req.authUser!.id,
+          conversationId,
+          page,
+        ),
+      );
+    },
+  );
+  return router;
+}
