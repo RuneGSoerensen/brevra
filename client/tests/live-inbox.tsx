@@ -14,6 +14,9 @@ async function run() {
   let writes = 0;
   let delayed: (() => void) | undefined;
   let oldSignal: AbortSignal | undefined;
+  let finishUpdate: (() => void) | undefined;
+  let updateSignal: AbortSignal | undefined;
+  let updateBody = "";
   const calls: string[] = [];
   const summary = (id: string) => ({
     id,
@@ -57,6 +60,22 @@ async function run() {
       );
     }
     const id = decodeURIComponent(path.split("/")[5]);
+    if (init?.method === "PATCH") {
+      check(
+        path === "/api/workspaces/a/conversations/Samtale%200",
+        "PATCH target",
+      );
+      updateBody = String(init.body);
+      updateSignal = init.signal ?? undefined;
+      await new Promise<void>((resolve) => {
+        finishUpdate = resolve;
+      });
+      return reply({
+        ...summary(id),
+        ...JSON.parse(updateBody),
+        updatedAt: "2026-02-01",
+      });
+    }
     if (path.includes("/messages?")) {
       if (id === "Samtale 1") {
         oldSignal = init?.signal ?? undefined;
@@ -135,9 +154,47 @@ async function run() {
   check(
     !container.querySelector("textarea") &&
       !text().includes("Godkend og send") &&
-      text().includes("skrivebeskyttet"),
+      text().includes("Afsendelse er ikke tilgængelig"),
     "Live write controls",
   );
+  const control = (label: string) =>
+    Array.from(
+      container.querySelectorAll<HTMLButtonElement>("fieldset button"),
+    ).find((button) => button.textContent?.startsWith(label))!;
+  check(
+    control("Ulæst").ariaPressed === "true" &&
+      control("Kræver svar").ariaPressed === "false",
+    "Confirmed toggle states",
+  );
+  await act(async () => control("Kræver svar").click());
+  check(
+    updateBody === '{"needsReply":true}' &&
+      control("Kræver svar").matches(":disabled") &&
+      control("Kræver svar").ariaPressed === "false",
+    "Wait for PATCH confirmation",
+  );
+  await act(async () => finishUpdate?.());
+  check(
+    control("Kræver svar").ariaPressed === "true" &&
+      container.querySelector(
+        '[aria-label="1 kræver svar blandt indlæste samtaler"]',
+      ),
+    "Confirmed counter and state",
+  );
+  await click("Ubesvarede");
+  check(
+    !text().includes("Samtale 2") && text().includes("Samtale 0"),
+    "Reply filter follows patch",
+  );
+  await click("Alle");
+  fail = true;
+  await act(async () => control("Ulæst").click());
+  check(
+    control("Ulæst").ariaPressed === "true" &&
+      container.querySelector('[role="alert"]'),
+    "Failed PATCH preserves state",
+  );
+  fail = false;
   await click("Hent flere samtaler");
   check(text().includes("Sidste samtale"), "List pagination");
   await click("Samtale 1");
@@ -162,10 +219,16 @@ async function run() {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   check(text().includes("Historik Samtale 0"), "Workspace switch");
+  await act(async () => control("Behandlet").click());
   await act(async () => {
     select.value = "b";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  await act(async () => finishUpdate?.());
+  check(
+    updateSignal?.aborted && !container.querySelector("fieldset"),
+    "Old workspace update discarded",
+  );
   check(
     !text().includes("Uddrag") && !text().includes("Historik"),
     "Workspace isolation",

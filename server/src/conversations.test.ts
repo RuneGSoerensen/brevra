@@ -87,9 +87,15 @@ test("conversation API with isolated SQL fixtures", async (t) => {
   );
 
   // SQLite returns plain records. Keep the fixture adapter separate from the pg runtime.
-  async function query<Row>(sql: string, values: (string | number)[]) {
+  async function query<Row>(
+    sql: string,
+    values: (string | number | boolean)[],
+  ) {
     const bindings = Object.fromEntries(
-      values.map((value, i) => [`$${i + 1}`, value]),
+      values.map((value, i) => [
+        `$${i + 1}`,
+        typeof value === "boolean" ? Number(value) : value,
+      ]),
     );
     return { rows: db.prepare(sql).all(bindings) as Row[] };
   }
@@ -197,6 +203,96 @@ test("conversation API with isolated SQL fixtures", async (t) => {
       );
       assert.equal(rows[1].sentAt, null);
       assert.deepEqual(await get(history + "?limit=1&offset=1"), [rows[1]]);
+    },
+  );
+  async function patch(
+    path: string,
+    body: string,
+    status: number,
+    authenticated = true,
+  ) {
+    const response = await fetch(origin + path, {
+      method: "PATCH",
+      body,
+      headers: {
+        "Content-Type": "application/json",
+        ...(authenticated ? { Authorization: "Bearer alice" } : {}),
+      },
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return response.json();
+  }
+  await t.test(
+    "PATCH verifies ownership, identifiers and strict partial input",
+    async () => {
+      const body = '{"isUnread":false}';
+      await patch(detail, body, 401, false);
+      for (const path of [
+        list(foreign) + "/" + hidden,
+        list(own) + "/" + hidden,
+        list(empty) + "/" + first,
+        list(own) + "/" + id(99),
+      ])
+        await patch(path, body, 404);
+      for (const path of [
+        list("invalid") + "/" + first,
+        list(own) + "/invalid",
+      ])
+        await patch(path, body, 400);
+      for (const invalid of [
+        "{",
+        "{}",
+        "[]",
+        "null",
+        '{"status":"closed"}',
+        '{"isPriority":1}',
+        '{"needsReply":"false"}',
+        '{"id":"other","isUnread":false}',
+        '{"owner_user_id":"bob"}',
+        " ".repeat(5000) + body,
+      ])
+        await patch(detail, invalid, 400);
+      assert.equal(
+        await conversationStore(query).update(foreign, "alice", hidden, {
+          isUnread: false,
+        }),
+        null,
+      );
+      assert.equal(
+        db
+          .prepare("SELECT is_unread FROM public.conversations WHERE id = ?")
+          .get(hidden)?.is_unread,
+        1,
+      );
+    },
+  );
+  await t.test(
+    "PATCH returns confirmed fields and the database timestamp",
+    async () => {
+      db.exec(`CREATE TRIGGER public.touch BEFORE UPDATE OF status,is_unread,is_priority,needs_reply ON conversations
+      BEGIN UPDATE conversations SET updated_at='2026' WHERE id=OLD.id; END`);
+      const before = await get(detail);
+      const partial = await patch(detail, '{"isUnread":false}', 200);
+      assert.deepEqual(partial, { ...before, isUnread: 0, updatedAt: "2026" });
+      const full = await patch(
+        detail,
+        '{"isPriority":true,"needsReply":false,"status":"resolved"}',
+        200,
+      );
+      assert.deepEqual(full, {
+        ...partial,
+        isPriority: 1,
+        needsReply: 0,
+        status: "resolved",
+      });
+      assert.deepEqual(await get(detail), full);
+      db.exec(
+        "CREATE TRIGGER public.reject_write BEFORE UPDATE ON conversations BEGIN SELECT RAISE(ABORT,'private'); END",
+      );
+      assert.deepEqual(await patch(detail, '{"status":"open"}', 500), {
+        error: "Workspace operation failed",
+      });
     },
   );
   await t.test("database failures return generic JSON", async () => {

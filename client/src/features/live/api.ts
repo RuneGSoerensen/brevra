@@ -30,12 +30,16 @@ export type HistoryMessage = {
   createdAt: string;
 };
 export const pageSize = 25;
+export type ConversationUpdate = Partial<
+  Pick<Summary, "isUnread" | "isPriority" | "needsReply" | "status">
+>;
 
 export function inboxApi(token: string, onUnauthorized: () => void) {
   async function request<T>(
     path: string,
     signal: AbortSignal,
-    name?: string,
+    body?: { name: string } | ConversationUpdate,
+    method = "GET",
   ): Promise<T> {
     async function unauthorized(): Promise<never> {
       if (!signal.aborted) onUnauthorized();
@@ -45,15 +49,15 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
     let response: Response;
     try {
       response = await fetch("/api/workspaces" + path, {
-        method: name === undefined ? "GET" : "POST",
+        method,
         cache: "no-store",
         redirect: "error",
         signal,
         headers: {
           Authorization: "Bearer " + token,
-          ...(name === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
-        body: name === undefined ? undefined : JSON.stringify({ name }),
+        body: JSON.stringify(body),
       });
     } catch {
       throw new Error("Kunne ikke kontakte Brevra. Kontrollér forbindelsen.");
@@ -78,7 +82,13 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
   return {
     workspaces: (signal: AbortSignal) => request<Workspace[]>("", signal),
     create: (name: string, signal: AbortSignal) =>
-      request<Workspace>("", signal, name),
+      request<Workspace>("", signal, { name }, "POST"),
+    updateConversation: (
+      w: string,
+      c: string,
+      patch: ConversationUpdate,
+      signal: AbortSignal,
+    ) => request<Summary>(detail(w, c), signal, patch, "PATCH"),
     conversations: (w: string, offset: number, signal: AbortSignal) =>
       request<Summary[]>(conversations(w) + page(offset), signal),
     detail: (w: string, c: string, signal: AbortSignal) =>

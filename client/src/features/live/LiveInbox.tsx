@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "../../components/layout/Sidebar";
 import { MobileInboxHeader } from "../../components/layout/MobileInboxHeader";
 import { MobileNavigation } from "../../components/layout/MobileNavigation";
@@ -13,7 +13,12 @@ import {
   formatTimestamp,
   type InboxFilter,
 } from "../inbox/inboxUtils";
-import { displaySummary, type InboxApi } from "./api";
+import {
+  displaySummary,
+  type ConversationUpdate,
+  type InboxApi,
+  type Summary,
+} from "./api";
 import { usePages } from "./usePages";
 
 type Context = { workspace: string; api: InboxApi };
@@ -60,7 +65,20 @@ function PageControls({
   );
 }
 
-function Thread({ api, workspace, id }: Context & { id: string }) {
+function Thread({
+  api,
+  workspace,
+  summary,
+  saving,
+  error,
+  save,
+}: Context & {
+  summary: Summary;
+  saving: boolean;
+  error?: string;
+  save: (patch: ConversationUpdate) => void;
+}) {
+  const id = summary.id;
   const detail = usePages(
     useCallback(
       async (_: number, signal: AbortSignal) => [
@@ -77,8 +95,9 @@ function Thread({ api, workspace, id }: Context & { id: string }) {
       [api, workspace, id],
     ),
   );
-  const row = detail.rows[0];
-  if (!row) return <PageControls page={detail} label="samtale" />;
+  const fetched = detail.rows[0];
+  if (!fetched) return <PageControls page={detail} label="samtale" />;
+  const row = fetched.updatedAt > summary.updatedAt ? fetched : summary;
   const { name, subject } = displaySummary(row);
   return (
     <>
@@ -86,6 +105,41 @@ function Thread({ api, workspace, id }: Context & { id: string }) {
         <h2 className="text-xl font-semibold">{name}</h2>
         <p>{subject}</p>
         <small>{channelLabels[row.channel]}</small>
+        <fieldset
+          disabled={saving}
+          className="mt-2 flex flex-wrap gap-2 text-xs"
+        >
+          <legend className="sr-only">Samtalens egenskaber</legend>
+          {(
+            [
+              ["Ulæst", row.isUnread, { isUnread: !row.isUnread }],
+              ["Prioriteret", row.isPriority, { isPriority: !row.isPriority }],
+              ["Kræver svar", row.needsReply, { needsReply: !row.needsReply }],
+              [
+                "Behandlet",
+                row.status === "resolved",
+                { status: row.status === "resolved" ? "open" : "resolved" },
+              ],
+            ] as const
+          ).map(([label, active, patch]) => (
+            <button
+              type="button"
+              key={label}
+              aria-pressed={active}
+              onClick={() => save(patch)}
+              className="rounded-lg border border-line px-2 py-2 aria-pressed:bg-mint-soft disabled:opacity-50"
+            >
+              {label}
+              {active ? " ✓" : ""}
+            </button>
+          ))}
+        </fieldset>
+        {saving && <small role="status">Gemmer…</small>}
+        {error && (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        )}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {history.rows.map((m) => (
@@ -109,7 +163,7 @@ function Thread({ api, workspace, id }: Context & { id: string }) {
         <PageControls page={history} label="beskeder" />
       </div>
       <footer className="border-t border-line p-4 text-sm text-muted">
-        Samtalen er skrivebeskyttet. Afsendelse er ikke tilgængelig.
+        Afsendelse er ikke tilgængelig.
       </footer>
     </>
   );
@@ -128,7 +182,41 @@ export function LiveInbox({ workspace, api }: Context) {
   const [query, search] = useState("");
   const [scope, setScope] = useState<InboxScope>("inbox");
   const [filter, setFilter] = useState<InboxFilter>("all");
-  const selected = chosen ?? list.rows[0]?.id;
+  const selected = list.rows.find((row) => row.id === chosen) ?? list.rows[0];
+  const pending = useRef<AbortController | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<{ id: string; message: string }>();
+  useEffect(() => () => pending.current?.abort(), []);
+  async function save(patch: ConversationUpdate) {
+    if (!selected || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setSaving(true);
+    setFailure(undefined);
+    try {
+      const updated = await api.updateConversation(
+        workspace,
+        selected.id,
+        patch,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) list.replaceRow(updated);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setFailure({
+          id: selected.id,
+          message:
+            error instanceof Error
+              ? error.message
+              : "Kunne ikke gemme ændringen.",
+        });
+    } finally {
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        setSaving(false);
+      }
+    }
+  }
   const visible = list.rows.filter((row) => {
     if ((scope === "needs-reply" || filter === "unanswered") && !row.needsReply)
       return false;
@@ -178,7 +266,7 @@ export function LiveInbox({ workspace, api }: Context) {
             return (
               <button
                 key={row.id}
-                aria-pressed={selected === row.id}
+                aria-pressed={selected?.id === row.id}
                 onClick={() => {
                   choose(row.id);
                   setView("conversation");
@@ -232,10 +320,13 @@ export function LiveInbox({ workspace, api }: Context) {
         </button>
         {selected ? (
           <Thread
-            key={selected}
+            key={selected.id}
             workspace={workspace}
             api={api}
-            id={selected}
+            summary={selected}
+            saving={saving}
+            save={save}
+            error={failure?.id === selected.id ? failure.message : undefined}
           />
         ) : (
           <p className="p-5">Vælg en samtale.</p>

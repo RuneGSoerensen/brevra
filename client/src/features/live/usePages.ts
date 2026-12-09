@@ -48,6 +48,13 @@ export function usePages<T extends { id: string }>(
   }, [load, request, paged]);
   return {
     rows: state.rows,
+    replaceRow: (updated: T) =>
+      setState((previous) => ({
+        ...previous,
+        rows: previous.rows.map((row) =>
+          row.id === updated.id ? updated : row,
+        ),
+      })),
     loading: state.completed !== request,
     more: state.more,
     error: state.completed === request ? state.error : undefined,

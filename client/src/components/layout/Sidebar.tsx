@@ -41,9 +41,10 @@ export function Sidebar({
               >
                 <DesignIcon name={icon} />
                 <span>{label}</span>
-                {count !== undefined && !live && (
+                {count !== undefined && (
                   <span
-                    aria-label={`${count} ${label.toLowerCase()}`}
+                    title={live ? "Blandt indlæste samtaler" : undefined}
+                    aria-label={`${count} ${label.toLowerCase()}${live ? " blandt indlæste samtaler" : ""}`}
                     className="flex h-[25px] min-w-[24px] items-center justify-center rounded-[9px] bg-deep-active px-[5px] text-[11px] leading-4 font-semibold text-mint-bright"
                   >
                     {count}

@@ -21,15 +21,66 @@ const selectConversation = `
     )
   WHERE c.workspace_id = $1 AND w.owner_user_id = $2`;
 
+export type ConversationUpdate = Partial<
+  Pick<Conversation, "isUnread" | "isPriority" | "needsReply" | "status">
+>;
+
+const columns = {
+  isUnread: "is_unread",
+  isPriority: "is_priority",
+  needsReply: "needs_reply",
+  status: "status",
+} as const;
+
+export function validUpdate(value: unknown): value is ConversationUpdate {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  return (
+    entries.length > 0 &&
+    entries.every(
+      ([key, field]) =>
+        Object.hasOwn(columns, key) &&
+        (key === "status"
+          ? field === "open" || field === "resolved"
+          : typeof field === "boolean"),
+    )
+  );
+}
+
 type Query = (
   sql: string,
-  values: (string | number)[],
+  values: (string | number | boolean)[],
 ) => Promise<{ rows: Conversation[] }>;
 
 export function conversationStore(
   query: Query = (sql, values) => getDatabasePool().query(sql, values),
 ) {
   return {
+    async update(
+      workspaceId: string,
+      ownerId: string,
+      id: string,
+      patch: ConversationUpdate,
+    ) {
+      const values: (string | boolean)[] = [workspaceId, ownerId, id];
+      const assignments: string[] = [];
+      for (const key of Object.keys(columns) as (keyof ConversationUpdate)[]) {
+        const value = patch[key];
+        if (value !== undefined)
+          assignments.push(columns[key] + " = $" + values.push(value));
+      }
+      const { rows } = await query(
+        `
+        UPDATE public.conversations SET ${assignments.join(", ")}
+        WHERE workspace_id = $1 AND id = $3 AND EXISTS (
+          SELECT 1 FROM public.workspaces WHERE id = $1 AND owner_user_id = $2
+        )
+        RETURNING id, is_unread AS "isUnread", is_priority AS "isPriority",
+                  needs_reply AS "needsReply", status, updated_at AS "updatedAt"`,
+        values,
+      );
+      return rows[0] ?? null;
+    },
     async list(workspaceId: string, ownerId: string, page: Page) {
       const { rows } = await query(
         `${selectConversation}
