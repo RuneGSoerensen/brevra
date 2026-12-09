@@ -1,0 +1,105 @@
+export type Workspace = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export type Summary = {
+  id: string;
+  subject: string | null;
+  status: "open" | "resolved";
+  isUnread: boolean;
+  isPriority: boolean;
+  needsReply: boolean;
+  contactId: string;
+  contactDisplayName: string | null;
+  connectedAccountId: string;
+  channel: "email" | "linkedin";
+  lastMessagePreview: string | null;
+  lastMessageAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export type HistoryMessage = {
+  id: string;
+  conversationId: string;
+  direction: "incoming" | "outgoing";
+  body: string;
+  status: "received" | "pending" | "sent" | "failed";
+  sentAt: string | null;
+  createdAt: string;
+};
+export const pageSize = 25;
+
+export function inboxApi(token: string, onUnauthorized: () => void) {
+  async function request<T>(
+    path: string,
+    signal: AbortSignal,
+    name?: string,
+  ): Promise<T> {
+    async function unauthorized(): Promise<never> {
+      if (!signal.aborted) onUnauthorized();
+      throw new Error("Din session er udløbet. Log ind igen.");
+    }
+    if (!token) return unauthorized();
+    let response: Response;
+    try {
+      response = await fetch("/api/workspaces" + path, {
+        method: name === undefined ? "GET" : "POST",
+        cache: "no-store",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: "Bearer " + token,
+          ...(name === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: name === undefined ? undefined : JSON.stringify({ name }),
+      });
+    } catch {
+      throw new Error("Kunne ikke kontakte Brevra. Kontrollér forbindelsen.");
+    }
+    if (response.status === 401) return unauthorized();
+    if (response.status === 404)
+      throw new Error(
+        "Indholdet findes ikke længere, eller du mangler adgang.",
+      );
+    if (!response.ok) throw new Error("Anmodningen mislykkedes. Prøv igen.");
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new Error("Serveren returnerede et ugyldigt svar.");
+    }
+  }
+  const conversations = (w: string) =>
+    "/" + encodeURIComponent(w) + "/conversations";
+  const detail = (w: string, c: string) =>
+    conversations(w) + "/" + encodeURIComponent(c);
+  const page = (offset: number) => `?limit=${pageSize}&offset=${offset}`;
+  return {
+    workspaces: (signal: AbortSignal) => request<Workspace[]>("", signal),
+    create: (name: string, signal: AbortSignal) =>
+      request<Workspace>("", signal, name),
+    conversations: (w: string, offset: number, signal: AbortSignal) =>
+      request<Summary[]>(conversations(w) + page(offset), signal),
+    detail: (w: string, c: string, signal: AbortSignal) =>
+      request<Summary>(detail(w, c), signal),
+    messages: (w: string, c: string, offset: number, signal: AbortSignal) =>
+      request<HistoryMessage[]>(
+        detail(w, c) + "/messages" + page(offset),
+        signal,
+      ),
+  };
+}
+export type InboxApi = ReturnType<typeof inboxApi>;
+
+export function selectedWorkspace(rows: Workspace[], preferred: string | null) {
+  return rows.find((row) => row.id === preferred) ?? rows[0];
+}
+export function displaySummary(row: Summary) {
+  return {
+    name: row.contactDisplayName?.trim() || "Ukendt kontakt",
+    subject: row.subject?.trim() || "Uden emne",
+    preview: row.lastMessagePreview ?? "Ingen beskeder endnu",
+    activity: row.lastMessageAt ?? row.createdAt,
+  };
+}

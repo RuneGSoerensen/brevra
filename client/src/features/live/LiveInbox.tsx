@@ -1,0 +1,260 @@
+import { useCallback, useState } from "react";
+import { Sidebar } from "../../components/layout/Sidebar";
+import { MobileInboxHeader } from "../../components/layout/MobileInboxHeader";
+import { MobileNavigation } from "../../components/layout/MobileNavigation";
+import type {
+  InboxScope,
+  WorkspaceView,
+} from "../../components/layout/navigation";
+import { DesignIcon } from "../../components/ui/DesignIcon";
+import { InboxFilters } from "../inbox/InboxFilters";
+import {
+  channelLabels,
+  formatTimestamp,
+  type InboxFilter,
+} from "../inbox/inboxUtils";
+import { displaySummary, type InboxApi } from "./api";
+import { usePages } from "./usePages";
+
+type Context = { workspace: string; api: InboxApi };
+const action =
+  "my-2 rounded-lg bg-mint-soft px-3 py-2 text-sm font-semibold text-primary";
+const statuses = {
+  received: "Modtaget",
+  pending: "Afventer bekræftelse",
+  sent: "Sendt",
+  failed: "Afsendelse mislykkedes",
+};
+
+function PageControls({
+  page,
+  label,
+}: {
+  page: Pick<
+    ReturnType<typeof usePages>,
+    "loading" | "error" | "more" | "moreRows" | "retry"
+  >;
+  label: string;
+}) {
+  if (page.loading)
+    return (
+      <p role="status" className="p-2 text-sm">
+        Henter {label}…
+      </p>
+    );
+  if (page.error)
+    return (
+      <div>
+        <p role="alert">{page.error}</p>
+        <button className={action} onClick={page.retry}>
+          Prøv igen
+        </button>
+      </div>
+    );
+  return (
+    page.more && (
+      <button className={action} onClick={page.moreRows}>
+        Hent flere {label}
+      </button>
+    )
+  );
+}
+
+function Thread({ api, workspace, id }: Context & { id: string }) {
+  const detail = usePages(
+    useCallback(
+      async (_: number, signal: AbortSignal) => [
+        await api.detail(workspace, id, signal),
+      ],
+      [api, workspace, id],
+    ),
+    false,
+  );
+  const history = usePages(
+    useCallback(
+      (offset: number, signal: AbortSignal) =>
+        api.messages(workspace, id, offset, signal),
+      [api, workspace, id],
+    ),
+  );
+  const row = detail.rows[0];
+  if (!row) return <PageControls page={detail} label="samtale" />;
+  const { name, subject } = displaySummary(row);
+  return (
+    <>
+      <header className="border-b border-line p-5">
+        <h2 className="text-xl font-semibold">{name}</h2>
+        <p>{subject}</p>
+        <small>{channelLabels[row.channel]}</small>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {history.rows.map((m) => (
+          <article
+            key={m.id}
+            className={`mb-3 w-fit max-w-[90%] rounded-xl p-3 ${m.direction === "outgoing" ? "ml-auto bg-mint-soft" : "bg-panel"}`}
+          >
+            <p className="text-xs font-semibold">
+              {m.direction === "outgoing" ? "Dig" : name}
+            </p>
+            <p className="whitespace-pre-wrap break-words">{m.body}</p>
+            <small>
+              {statuses[m.status]} · {m.sentAt ? "" : "Oprettet "}
+              {new Date(m.sentAt ?? m.createdAt).toLocaleString("da-DK")}
+            </small>
+          </article>
+        ))}
+        {!history.rows.length && !history.loading && !history.error && (
+          <p>Ingen beskeder endnu.</p>
+        )}
+        <PageControls page={history} label="beskeder" />
+      </div>
+      <footer className="border-t border-line p-4 text-sm text-muted">
+        Samtalen er skrivebeskyttet. Afsendelse er ikke tilgængelig.
+      </footer>
+    </>
+  );
+}
+
+export function LiveInbox({ workspace, api }: Context) {
+  const list = usePages(
+    useCallback(
+      (offset: number, signal: AbortSignal) =>
+        api.conversations(workspace, offset, signal),
+      [api, workspace],
+    ),
+  );
+  const [chosen, choose] = useState<string>();
+  const [view, setView] = useState<WorkspaceView>("inbox");
+  const [query, search] = useState("");
+  const [scope, setScope] = useState<InboxScope>("inbox");
+  const [filter, setFilter] = useState<InboxFilter>("all");
+  const selected = chosen ?? list.rows[0]?.id;
+  const visible = list.rows.filter((row) => {
+    if ((scope === "needs-reply" || filter === "unanswered") && !row.needsReply)
+      return false;
+    if (filter === "priority" && !row.isPriority) return false;
+    if (scope === "processed" && row.status !== "resolved") return false;
+    if ((scope === "email" || scope === "linkedin") && scope !== row.channel)
+      return false;
+    const { name, subject, preview } = displaySummary(row);
+    return [name, subject, preview, channelLabels[row.channel]]
+      .join(" ")
+      .toLocaleLowerCase("da")
+      .includes(query.trim().toLocaleLowerCase("da"));
+  });
+  return (
+    <main className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(300px,38%)_1fr] xl:grid-cols-[190px_minmax(260px,336fr)_minmax(320px,514fr)_minmax(240px,400fr)]">
+      <Sidebar
+        live
+        scope={scope}
+        onScopeChange={(s) => {
+          setScope(s);
+          setFilter("all");
+        }}
+        counts={{
+          needsReply: list.rows.filter((r) => r.needsReply).length,
+          drafts: 0,
+        }}
+      />
+      <section
+        className={`${view === "inbox" ? "flex" : "hidden"} min-h-0 min-w-0 flex-col border-r border-line bg-white md:flex`}
+      >
+        <MobileInboxHeader />
+        <header className="border-b border-line p-4">
+          <h1 className="text-2xl font-semibold">Smart indbakke</h1>
+          <input
+            aria-label="Søg i indlæste samtaler"
+            placeholder="Søg i indlæste samtaler"
+            type="search"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            className="mt-3 w-full rounded-xl border border-line bg-panel p-2 text-sm"
+          />
+          <InboxFilters value={filter} onChange={setFilter} />
+        </header>
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+          {visible.map((row) => {
+            const { name, subject, preview, activity } = displaySummary(row);
+            return (
+              <button
+                key={row.id}
+                aria-pressed={selected === row.id}
+                onClick={() => {
+                  choose(row.id);
+                  setView("conversation");
+                }}
+                className="block w-full rounded-xl border border-line p-3 text-left text-sm aria-pressed:border-selected-border aria-pressed:bg-selected"
+              >
+                <span className="flex items-center gap-2">
+                  <DesignIcon name={row.channel} />
+                  <strong className="min-w-0 flex-1 truncate">{name}</strong>
+                  {activity && (
+                    <small>
+                      {formatTimestamp(activity, new Date().toISOString())}
+                    </small>
+                  )}
+                </span>
+                <span className="block truncate font-semibold">{subject}</span>
+                <span className="block truncate text-muted">{preview}</span>
+                <small>
+                  {[
+                    channelLabels[row.channel],
+                    row.status === "resolved" ? "Behandlet" : "Åben",
+                    row.isUnread && "Ulæst",
+                    row.isPriority && "Prioriteret",
+                    row.needsReply && "Kræver svar",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </button>
+            );
+          })}
+          {!visible.length && !list.loading && !list.error && (
+            <p>
+              {list.rows.length
+                ? "Ingen match blandt indlæste samtaler."
+                : "Ingen samtaler i arbejdsområdet endnu."}
+            </p>
+          )}
+          <PageControls page={list} label="samtaler" />
+        </div>
+        <MobileNavigation view={view} onViewChange={setView} />
+      </section>
+      <section
+        className={`${view === "conversation" ? "flex" : "hidden"} ${view !== "assistant" ? "md:flex" : ""} min-h-0 min-w-0 flex-col bg-white xl:flex`}
+      >
+        <button
+          className="p-2 text-left text-sm text-primary md:hidden"
+          onClick={() => setView("inbox")}
+        >
+          ‹ Tilbage til indbakken
+        </button>
+        {selected ? (
+          <Thread
+            key={selected}
+            workspace={workspace}
+            api={api}
+            id={selected}
+          />
+        ) : (
+          <p className="p-5">Vælg en samtale.</p>
+        )}
+      </section>
+      <aside
+        className={`${view === "assistant" ? "block" : "hidden"} border-l border-line bg-panel p-5 xl:block`}
+      >
+        <h2 className="text-lg font-semibold">AI-assistent</h2>
+        <p className="mt-3 text-sm text-muted">
+          AI-udkast er endnu ikke tilgængelige for disse samtaler.
+        </p>
+        <button
+          className={action + " xl:hidden"}
+          onClick={() => setView(selected ? "conversation" : "inbox")}
+        >
+          Tilbage
+        </button>
+      </aside>
+    </main>
+  );
+}

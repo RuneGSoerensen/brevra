@@ -1,0 +1,188 @@
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { WorkspaceInbox } from "../src/features/live/WorkspaceInbox";
+import { inboxApi } from "../src/features/live/api";
+
+async function run() {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let rows: { id: string; name: string }[] = [];
+  let fail = false;
+  let rejected = 0;
+  let writes = 0;
+  let delayed: (() => void) | undefined;
+  let oldSignal: AbortSignal | undefined;
+  const calls: string[] = [];
+  const summary = (id: string) => ({
+    id,
+    contactDisplayName: null,
+    subject: id,
+    channel: "email",
+    status: "open",
+    isPriority: true,
+    isUnread: true,
+    needsReply: false,
+    lastMessagePreview: "Uddrag",
+    lastMessageAt: null,
+    createdAt: "2026-01-01T10:00:00Z",
+  });
+  const reply = (data: unknown, status = 200) =>
+    ({
+      status,
+      ok: status >= 200 && status < 300,
+      json: async () => structuredClone(data),
+    }) as Response;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (new Headers(init?.headers).get("authorization") !== "Bearer fixture")
+      throw Error("Missing bearer");
+    calls.push(path);
+    if (fail) return reply({}, 503);
+    if (path === "/api/workspaces") {
+      if (init?.method === "POST") {
+        writes++;
+        rows = [{ id: "a", name: JSON.parse(String(init.body)).name }];
+        return reply(rows[0], 201);
+      }
+      return reply(rows);
+    }
+    if (path.includes("/b/conversations?")) return reply([]);
+    if (path.includes("/conversations?")) {
+      return reply(
+        path.endsWith("offset=0")
+          ? Array.from({ length: 25 }, (_, i) => summary("Samtale " + i))
+          : [summary("Sidste samtale")],
+      );
+    }
+    const id = decodeURIComponent(path.split("/")[5]);
+    if (path.includes("/messages?")) {
+      if (id === "Samtale 1") {
+        oldSignal = init?.signal ?? undefined;
+        await new Promise<void>((resolve) => {
+          delayed = resolve;
+        });
+      }
+      return reply([
+        {
+          id: "m",
+          direction: "outgoing",
+          status: "pending",
+          body: "Historik " + id,
+          sentAt: null,
+          createdAt: "2026-01-01",
+        },
+      ]);
+    }
+    return reply(summary(id));
+  };
+  function check(condition: unknown, message: string) {
+    if (!condition) throw Error(message);
+  }
+  const text = () => container.textContent ?? "";
+  const click = async (label: string) => {
+    const button = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes(label),
+    );
+    check(button, "Missing button " + label);
+    await act(async () => button!.click());
+  };
+  const render = async (user: string) => {
+    await act(async () =>
+      root.render(
+        <WorkspaceInbox
+          key={user}
+          userId={user}
+          token="fixture"
+          onUnauthorized={unauthorized}
+        />,
+      ),
+    );
+  };
+  function unauthorized() {
+    rejected++;
+  }
+  const signal = new AbortController().signal;
+  await inboxApi("", unauthorized)
+    .workspaces(signal)
+    .catch(() => {});
+  check(rejected === 1 && !calls.length, "Missing auth");
+  await render("first");
+  check(
+    text().includes("Opret dit første") && writes === 0,
+    "Empty workspace or automatic creation",
+  );
+  const input = container.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, "Arbejde");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Opret arbejdsområde");
+  check(
+    writes === 1 && text().includes("Historik Samtale 0"),
+    "Explicit creation and loading",
+  );
+  check(
+    text().includes("Ukendt kontakt") &&
+      text().includes("Uddrag") &&
+      text().includes("Oprettet"),
+    "Nullable mapping",
+  );
+  check(
+    !container.querySelector("textarea") &&
+      !text().includes("Godkend og send") &&
+      text().includes("skrivebeskyttet"),
+    "Live write controls",
+  );
+  await click("Hent flere samtaler");
+  check(text().includes("Sidste samtale"), "List pagination");
+  await click("Samtale 1");
+  await click("Sidste samtale");
+  check(
+    oldSignal?.aborted && text().includes("Historik Sidste samtale"),
+    "Conversation switch",
+  );
+  await act(async () => delayed?.());
+  check(!text().includes("Historik Samtale 1"), "Stale response");
+  rows.push({ id: "b", name: "Andet" });
+  localStorage.setItem("brevra.workspace.second", "b");
+  await render("second");
+  check(
+    text().includes("Ingen samtaler i arbejdsområdet") &&
+      !text().includes("Historik"),
+    "Restored owned workspace",
+  );
+  const select = container.querySelector("select")!;
+  await act(async () => {
+    select.value = "a";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  check(text().includes("Historik Samtale 0"), "Workspace switch");
+  await act(async () => {
+    select.value = "b";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  check(
+    !text().includes("Uddrag") && !text().includes("Historik"),
+    "Workspace isolation",
+  );
+  fail = true;
+  await render("third");
+  check(!!container.querySelector('[role="alert"]'), "Failure");
+  fail = false;
+  await click("Prøv igen");
+  check(text().includes("Uddrag"), "Retry");
+  globalThis.fetch = async () => reply({}, 401);
+  await inboxApi("fixture", unauthorized)
+    .workspaces(signal)
+    .catch(() => {});
+  check(rejected === 2, "Expired auth");
+  await act(async () => root.unmount());
+}
+run()
+  .then(() => document.body.setAttribute("data-result", "passed"))
+  .catch((error) => document.body.setAttribute("data-failure", String(error)));
