@@ -11,6 +11,7 @@ const providers = [
 ] as const;
 const statuses = [
   "running",
+  "paused",
   "disconnected",
   "errored",
   "degraded",

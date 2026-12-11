@@ -72,6 +72,14 @@ test("lists normalized accounts using offset pages and server credentials", asyn
   );
 });
 
+test("listAccounts preserves a paused account status", async () => {
+  const client = createUnipileClient(env, async () =>
+    page([{ ...account, status: "paused" }]),
+  );
+  const [result] = await client.listAccounts();
+  assert.equal(result.status, "paused");
+});
+
 for (const [status, message] of [
   [401, /credentials/],
   [403, /permission/],
