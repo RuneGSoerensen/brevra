@@ -1,3 +1,4 @@
+﻿import { excludedFolders, identifier, parseEmail } from "./email.js";
 const providers = [
   "google",
   "outlook",
@@ -98,7 +99,109 @@ export function createUnipileClient(
   if (base !== "https://api.unipile.com/v2")
     throw new UnipileError("Invalid UNIPILE_BASE_URL.");
 
+  const headers = { "X-API-KEY": key, Accept: "application/json" };
+  async function get(url: URL, signal?: AbortSignal): Promise<unknown> {
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    try {
+      const response = await request(url, {
+        method: "GET",
+        headers,
+        redirect: "error",
+        signal: combined,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw httpError(response.status);
+      }
+      return await response.json();
+    } catch (error) {
+      if (combined.aborted)
+        throw new UnipileError(
+          signal?.aborted
+            ? "Unipile request cancelled."
+            : "Unipile request timed out.",
+        );
+      if (error instanceof SyntaxError) return malformed();
+      if (error instanceof UnipileError) throw error;
+      throw new UnipileError("Could not reach Unipile or read its response.");
+    }
+  }
+
+  function accountPath(id: string) {
+    if (!/^acc_[A-Za-z0-9_-]+$/.test(id))
+      throw new UnipileError("Invalid configured account ID.");
+    return encodeURIComponent(id);
+  }
+
   return {
+    async gmailIdentity(id: string, signal?: AbortSignal) {
+      const raw = await get(
+        new URL(base + "/accounts/" + accountPath(id)),
+        signal,
+      );
+      const account = parseAccount(raw);
+      if (
+        !record(raw) ||
+        account.id !== id ||
+        account.provider !== "google" ||
+        raw.is_locked !== false ||
+        account.products.gmail !== "running" ||
+        typeof raw.name !== "string" ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.name.trim())
+      )
+        throw new UnipileError(
+          "Configured Google mailbox is unavailable or its identity could not be verified.",
+        );
+      return raw.name.trim().toLowerCase();
+    },
+    async listEmails(
+      id: string,
+      limit: number,
+      offset: number,
+      cursor?: string,
+      signal?: AbortSignal,
+    ) {
+      const url = new URL(base + "/" + accountPath(id) + "/emails");
+      url.searchParams.set("limit", String(limit));
+      url.searchParams.set("exclude_folder", excludedFolders.join(","));
+      if (cursor) url.searchParams.set("cursor", cursor);
+      else if (offset > 0) url.searchParams.set("offset", String(offset));
+      const page = await get(url, signal);
+      if (
+        !record(page) ||
+        !Array.isArray(page.data) ||
+        page.data.length > limit ||
+        (page.next_cursor != null && typeof page.next_cursor !== "string")
+      )
+        throw new UnipileError("Invalid email page.");
+      return {
+        emails: page.data.map(parseEmail),
+        cursor: page.next_cursor || undefined,
+      };
+    },
+    async getThread(id: string, thread: string, signal?: AbortSignal) {
+      if (!identifier(thread))
+        throw new UnipileError("Invalid thread identifier.");
+      const raw = await get(
+        new URL(
+          base +
+            "/" +
+            accountPath(id) +
+            "/threads/" +
+            encodeURIComponent(thread),
+        ),
+        signal,
+      );
+      if (
+        !record(raw) ||
+        raw.object !== "Thread" ||
+        raw.id !== thread ||
+        !Array.isArray(raw.emails)
+      )
+        throw new UnipileError("Invalid thread response.");
+      return raw.emails.map(parseEmail);
+    },
     async listAccounts(signal?: AbortSignal): Promise<UnipileAccount[]> {
       const deadline = AbortSignal.timeout(timeoutMs);
       const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -110,17 +213,7 @@ export function createUnipileClient(
           const url = new URL(base + "/accounts/");
           url.searchParams.set("limit", String(limit));
           url.searchParams.set("offset", String(offset));
-          const response = await request(url, {
-            method: "GET",
-            headers: { "X-API-KEY": key, Accept: "application/json" },
-            redirect: "error",
-            signal: combined,
-          });
-          if (!response.ok) {
-            await response.body?.cancel();
-            throw httpError(response.status);
-          }
-          const page: unknown = await response.json();
+          const page = await get(url, combined);
           if (
             !record(page) ||
             page.object !== "Accounts" ||

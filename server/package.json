@@ -9,7 +9,8 @@
     "start": "node dist/index.js",
     "db:check": "npm run build && node dist/check-db.js",
     "unipile:check": "npm run build && node --env-file-if-exists=.env dist/check-unipile.js",
-    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/integrations/unipile/client.test.js"
+    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/integrations/unipile/client.test.js dist/gmail-sync.test.js",
+    "gmail:sync": "npm run build && node --env-file-if-exists=.env dist/gmail-sync.js"
   },
   "keywords": [],
   "author": "",
