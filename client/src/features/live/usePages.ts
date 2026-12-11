@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
 import { pageSize } from "./api";
 
 // Each mounted caller owns one workspace/conversation. Keep previous pages during retries.
@@ -46,6 +46,44 @@ export function usePages<T extends { id: string }>(
       });
     return () => controller.abort();
   }, [load, request, paged]);
+  useEffect(() => {
+    if (!paged || state.completed !== request) return;
+    const controller = new AbortController();
+    let running = false;
+    async function refreshVisiblePages() {
+      if (document.hidden || running) return;
+      running = true;
+      try {
+        const rows = new Map<string, T>();
+        let offset = 0;
+        let more = false;
+        do {
+          const batch = await load(offset, controller.signal);
+          if (controller.signal.aborted) return;
+          for (const row of batch) rows.set(row.id, row);
+          offset += batch.length;
+          more = batch.length === pageSize;
+        } while (more && offset < state.next);
+        setState((previous) => ({
+          ...previous,
+          rows: [...rows.values()],
+          next: offset,
+          more,
+        }));
+      } catch {
+        /* Keep the last successful page until connectivity returns. */
+      } finally {
+        running = false;
+      }
+    }
+    const timer = window.setInterval(refreshVisiblePages, 60000);
+    document.addEventListener("visibilitychange", refreshVisiblePages);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisiblePages);
+    };
+  }, [paged, load, request, state.completed, state.next]);
   return {
     rows: state.rows,
     replaceRow: (updated: T) =>

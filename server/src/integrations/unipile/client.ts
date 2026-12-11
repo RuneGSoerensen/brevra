@@ -135,6 +135,22 @@ export function createUnipileClient(
   }
 
   return {
+    async getEmail(account: string, id: string) {
+      if (!identifier(id)) throw Error("Invalid email ID.");
+      const email = parseEmail(
+        await get(
+          new URL(
+            base +
+              "/" +
+              accountPath(account) +
+              "/emails/" +
+              encodeURIComponent(id),
+          ),
+        ),
+      );
+      if (email.id !== id) throw Error("Email identity mismatch.");
+      return email;
+    },
     async gmailIdentity(id: string, signal?: AbortSignal) {
       const raw = await get(
         new URL(base + "/accounts/" + accountPath(id)),

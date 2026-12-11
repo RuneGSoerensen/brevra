@@ -41,19 +41,23 @@ export async function persistThread(
   thread: GmailThread,
   apply: boolean,
   plannedContacts: Set<string>,
+  webHookAccount?: string,
 ) {
   const counts = stats();
   if (!thread.messages.length) return counts;
-  await db.query(
-    apply ? "BEGIN" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
-  );
+  if (!webHookAccount)
+    await db.query(
+      apply ? "BEGIN" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    );
   try {
     if (apply)
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         external,
       ]);
     let account = await inspectTarget(db, workspace, external);
-    if (apply) {
+    if (webHookAccount && account !== webHookAccount)
+      throw Error("Account association conflict.");
+    if (apply && !webHookAccount) {
       const result = await db.query(
         `INSERT INTO public.connected_accounts
         (workspace_id,channel,provider,external_account_id,display_name,status)
@@ -144,11 +148,11 @@ export async function persistThread(
         counts.messages.inserted++;
       } else counts.messages.planned++;
     }
-    await db.query("COMMIT");
+    if (!webHookAccount) await db.query("COMMIT");
     if (newContact) plannedContacts.add(peer.email);
     return counts;
   } catch (error) {
-    await db.query("ROLLBACK");
+    if (!webHookAccount) await db.query("ROLLBACK");
     throw error;
   }
 }

@@ -1,3 +1,4 @@
+import { webhookRoute } from "./gmail-webhook.js";
 import express from "express";
 import { requireAuth, type VerifyAccessToken } from "./auth.js";
 import { workspaceRoutes } from "./workspace-routes.js";
@@ -16,6 +17,7 @@ export function createApp(
     "/api/workspaces",
     workspaceRoutes(verifyAccessToken, store, conversations, messages),
   );
+  app.use("/api/webhooks/unipile", webhookRoute());
   app.use(express.json());
 
   app.get("/api/health", (_req, res) => {

@@ -1,16 +1,18 @@
-{
+﻿{
   "name": "server",
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "npm run build && concurrently --kill-others -n typescript,express \"tsc --watch --preserveWatchOutput\" \"node --watch dist/index.js\"",
+    "dev": "npm run build && concurrently --kill-others -n typescript,express \"tsc --watch --preserveWatchOutput\" \"node --env-file-if-exists=.env --watch dist/index.js\"",
     "build": "tsc",
-    "start": "node dist/index.js",
+    "start": "node --env-file-if-exists=.env dist/index.js",
     "db:check": "npm run build && node dist/check-db.js",
     "unipile:check": "npm run build && node --env-file-if-exists=.env dist/check-unipile.js",
-    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/integrations/unipile/client.test.js dist/gmail-sync.test.js",
-    "gmail:sync": "npm run build && node --env-file-if-exists=.env dist/gmail-sync.js"
+    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/integrations/unipile/client.test.js dist/gmail-sync.test.js dist/gmail-webhook.test.js",
+    "gmail:sync": "npm run build && node --env-file-if-exists=.env dist/gmail-sync.js",
+    "gmail:worker": "npm run build && node --env-file-if-exists=.env dist/gmail-worker.js",
+    "test:gmail-queue": "npm run build && node --test dist/gmail-queue.test.js"
   },
   "keywords": [],
   "author": "",
