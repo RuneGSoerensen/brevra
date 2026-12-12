@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "server",
   "version": "1.0.0",
   "description": "",
@@ -12,7 +12,8 @@
     "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/integrations/unipile/client.test.js dist/gmail-sync.test.js dist/gmail-webhook.test.js",
     "gmail:sync": "npm run build && node --env-file-if-exists=.env dist/gmail-sync.js",
     "gmail:worker": "npm run build && node --env-file-if-exists=.env dist/gmail-worker.js",
-    "test:gmail-queue": "npm run build && node --test dist/gmail-queue.test.js"
+    "test:gmail-queue": "npm run build && node --test dist/gmail-queue.test.js",
+    "gmail:local": "npm run build && node --env-file=.env dist/gmail-local.js"
   },
   "keywords": [],
   "author": "",
