@@ -1,3 +1,12 @@
+import type { AiPreferences } from "../../types/ai";
+
+export type ReplySuggestion = AiPreferences & {
+  conversationId: string;
+  basedOnMessageId: string;
+  text: string;
+  generatedAt: string;
+};
+
 export type Workspace = {
   id: string;
   name: string;
@@ -61,7 +70,7 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
   async function request<T>(
     path: string,
     signal: AbortSignal,
-    body?: { name: string } | ConversationUpdate,
+    body?: { name: string } | ConversationUpdate | AiPreferences,
     method = "GET",
   ): Promise<T> {
     async function unauthorized(): Promise<never> {
@@ -86,6 +95,18 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
       throw new Error("Kunne ikke kontakte Brevra. Kontrollér forbindelsen.");
     }
     if (response.status === 401) return unauthorized();
+    if (path.endsWith("/ai/generate")) {
+      if (response.status === 422)
+        throw new Error("Der er ingen modtaget besked at svare på.");
+      if (response.status === 429)
+        throw new Error(
+          "AI-assistenten er optaget. Vent et minut, og prøv igen.",
+        );
+      if (response.status === 503)
+        throw new Error("AI-assistenten er ikke tilgængelig i øjeblikket.");
+      if (response.status === 504)
+        throw new Error("Det tog for lang tid at generere et svar. Prøv igen.");
+    }
     if (response.status === 429)
       throw new Error("For mange forsøg. Vent 10 minutter, og prøv igen.");
     if (response.status === 404)
@@ -113,6 +134,18 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
     return target.provider === "linkedin" ? "/linkedin/connect" : "/connect";
   }
   return {
+    generateReply: (
+      w: string,
+      c: string,
+      preferences: AiPreferences,
+      signal: AbortSignal,
+    ) =>
+      request<ReplySuggestion>(
+        detail(w, c) + "/ai/generate",
+        signal,
+        preferences,
+        "POST",
+      ),
     accounts: (w: string, signal: AbortSignal) =>
       request<ConnectedAccount[]>(accounts(w), signal),
     recoveries: (w: string, signal: AbortSignal) =>

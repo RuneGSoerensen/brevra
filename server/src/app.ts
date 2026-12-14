@@ -6,6 +6,7 @@ import { workspaceStore } from "./workspaces.js";
 import { conversationStore } from "./conversations.js";
 import { messageStore } from "./messages.js";
 import { gmailConnections } from "./gmail-connections.js";
+import { aiRoute } from "./ai/route.js";
 
 export function createApp(
   verifyAccessToken?: VerifyAccessToken,
@@ -13,6 +14,7 @@ export function createApp(
   conversations = conversationStore(),
   messages = messageStore(),
   accounts = gmailConnections(),
+  ai = aiRoute(),
 ) {
   const app = express();
   app.use(
@@ -23,6 +25,7 @@ export function createApp(
       conversations,
       messages,
       accounts,
+      ai,
     ),
   );
   app.use("/api/webhooks/unipile", webhookRoute());

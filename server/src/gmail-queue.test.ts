@@ -11,6 +11,7 @@ import { workspaceStore } from "./workspaces.js";
 import { enqueueAccount, gmailConnections } from "./gmail-connections.js";
 import { createUnipileClient } from "./integrations/unipile/client.js";
 import { conversationStore } from "./conversations.js";
+import { loadContext } from "./ai/context.js";
 
 // Explicitly uses a fresh loopback-only fixture. Never load the application's .env.
 async function fixture(
@@ -70,6 +71,103 @@ async function fixture(
     await admin.end();
   }
 }
+
+test("AI context scopes history, orders by platform time and preserves the latest incoming", () =>
+  fixture(async (pool, owner, workspace) => {
+    const query = pool.query.bind(pool);
+    async function thread(
+      channel: string,
+      provider: string,
+      scope = workspace,
+    ) {
+      const { rows } = await pool.query(
+        `WITH account AS (
+           INSERT INTO connected_accounts(workspace_id,channel,provider,external_account_id,display_name,status)
+           VALUES($1,$2,$3,gen_random_uuid(),'fixture','active') RETURNING id
+         ), contact AS (
+           INSERT INTO contacts(workspace_id,connected_account_id,external_contact_id)
+           SELECT $1,id,'peer' FROM account RETURNING id,connected_account_id
+         )
+         INSERT INTO conversations(workspace_id,connected_account_id,contact_id,external_conversation_id)
+         SELECT $1,connected_account_id,id,'thread' FROM contact RETURNING id`,
+        [scope, channel, provider],
+      );
+      const row = await conversationStore(query).find(scope, owner, rows[0].id);
+      assert(row);
+      return row;
+    }
+    const gmail = await thread("email", "google");
+    const linkedin = await thread("linkedin", "linkedin");
+    const otherWorkspace = (
+      await pool.query(
+        "INSERT INTO workspaces(owner_user_id,name) VALUES($1,'other') RETURNING id",
+        [owner],
+      )
+    ).rows[0].id;
+    const other = await thread("email", "google", otherWorkspace);
+    async function add(
+      row: typeof gmail,
+      body: string,
+      status: string,
+      minute = 1,
+    ) {
+      const { rows } = await pool.query(
+        `INSERT INTO messages(workspace_id,conversation_id,connected_account_id,external_message_id,
+           direction,body,status,sent_at,send_request_id,approved_at,recipient_address)
+         SELECT workspace_id,id,connected_account_id,gen_random_uuid(),
+           CASE WHEN $3='received' THEN 'incoming' ELSE 'outgoing' END,$2,$3,
+           CASE WHEN $3 IN ('received','sent') THEN timestamptz '2026-01-01 UTC' + $4 * interval '1 minute' END,
+           CASE WHEN $3 IN ('pending','failed') THEN gen_random_uuid() END,now(),'fixture@example.test'
+         FROM conversations WHERE id=$1 RETURNING id`,
+        [row.id, body, status, minute],
+      );
+      return rows[0].id;
+    }
+    const read = () => loadContext(workspace, owner, gmail, query);
+    await add(other, "unrelated", "received");
+    await add(linkedin, "LinkedIn only", "received");
+    await add(gmail, "pending", "pending");
+    await add(gmail, "failed", "failed");
+    await add(gmail, "  \n ", "received", 40);
+    await add(gmail, "sent", "sent", 3);
+    assert.equal(await read(), null);
+    const a = await add(gmail, "a", "received", 2);
+    const b = await add(gmail, "b", "received", 2);
+    await add(gmail, "old", "received");
+    const expected = a < b ? ["a", "b"] : ["b", "a"];
+    const context = await read();
+    assert(context);
+    assert.equal(context.basedOnMessageId, a < b ? b : a);
+    const texts = (input: string) =>
+      JSON.parse(input).messages.map((m: { text: string }) => m.text);
+    assert.deepEqual(texts(context.input), ["old", ...expected, "sent"]);
+    assert.deepEqual(
+      texts((await loadContext(workspace, owner, linkedin, query))!.input),
+      ["LinkedIn only"],
+    );
+    assert.equal(await loadContext(otherWorkspace, owner, gmail, query), null);
+    assert.equal(
+      await loadContext(workspace, crypto.randomUUID(), gmail, query),
+      null,
+    );
+    assert.equal(
+      await loadContext(
+        workspace,
+        owner,
+        { ...gmail, connectedAccountId: linkedin.connectedAccountId },
+        query,
+      ),
+      null,
+    );
+    for (let i = 4; i <= 25; i++) await add(gmail, String(i), "sent", i);
+    const recent = await read();
+    assert(recent);
+    assert.equal(recent.basedOnMessageId, context.basedOnMessageId);
+    assert.deepEqual(texts(recent.input), [
+      expected[1],
+      ...Array.from({ length: 19 }, (_, i) => String(i + 7)),
+    ]);
+  }));
 
 test("LinkedIn connection, Classic history, live delivery, channel filtering and reconnect", () =>
   fixture(async (pool, owner, workspace) => {

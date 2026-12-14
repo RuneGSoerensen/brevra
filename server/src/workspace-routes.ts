@@ -29,6 +29,7 @@ export function workspaceRoutes(
   conversations: ReturnType<typeof conversationStore>,
   messages: ReturnType<typeof messageStore>,
   accounts: ReturnType<typeof gmailConnections>,
+  ai: express.RequestHandler[],
 ) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -39,7 +40,7 @@ export function workspaceRoutes(
   router.use("/:workspaceId/accounts", accountRoutes(store, accounts));
   router.use(
     "/:workspaceId/conversations",
-    conversationRoutes(store, conversations, messages),
+    conversationRoutes(store, conversations, messages, ai),
   );
 
   router.get("/", async (req, res) => {
