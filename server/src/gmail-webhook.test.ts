@@ -9,18 +9,25 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
   const app = express();
   const env = {
     UNIPILE_WEBHOOK_SECRET: "fixture",
-    UNIPILE_EXPECTED_GOOGLE_ACCOUNT_ID: "acc_fixture",
-    UNIPILE_WEBHOOK_WORKSPACE_ID: "fixture",
+    BREVRA_FRONTEND_ORIGIN: "http://localhost:5173",
   };
   const ids = new Set<string>();
+  const links: unknown[] = [];
   let database: "ready" | "down" | "unassociated" = "ready";
   app.use(
-    webhookRoute(async (event) => {
-      if (database === "down") throw Error();
-      if (database === "unassociated") return false;
-      ids.add(event.id);
-      return true;
-    }, env),
+    webhookRoute(
+      async (event) => {
+        if (database === "down") throw Error();
+        if (database === "unassociated") return false;
+        ids.add(event.id);
+        return true;
+      },
+      env,
+      async (delivery) => {
+        if (database === "down") throw Error();
+        links.push(delivery);
+      },
+    ),
   );
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -59,6 +66,54 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
     ).status;
   }
   try {
+    for (const [query, expected] of [
+      [
+        "account_id=acc_forged&provider=google&state=secret&redirect=https://evil.test",
+        "pending",
+      ],
+      ["error_type=api/already_exists&error_detail=acc_forged", "duplicate"],
+      ["error_title=cancelled", "cancelled"],
+    ]) {
+      const callback = await fetch(
+        "http://127.0.0.1:" + port + "/return?" + query,
+        { redirect: "manual" },
+      );
+      assert.equal(callback.status, 303);
+      assert.equal(
+        callback.headers.get("location"),
+        "http://localhost:5173/#gmail=" + expected,
+      );
+      assert.equal(callback.headers.get("referrer-policy"), "no-referrer");
+    }
+    assert.equal(links.length, 0);
+    for (const [type, kind] of [
+      ["account.add", "new"],
+      ["account.reconnect", "reconnect"],
+    ]) {
+      const payload = {
+        account: { id: event.account_id, provider: "google" },
+        state: "x".repeat(43),
+      };
+      const content = JSON.stringify({ ...event, type, payload });
+      assert.equal(await send(content, sign(body)), 401);
+      assert.equal(
+        await send(
+          JSON.stringify({ ...event, type, payload, account_id: "acc_swap" }),
+        ),
+        400,
+      );
+      assert.equal(await send(content), 204);
+      assert.deepEqual(links.pop(), {
+        id: event.id,
+        account: event.account_id,
+        type: kind,
+        state: payload.state,
+      });
+      database = "down";
+      assert.equal(await send(content), 503);
+      database = "ready";
+    }
+    assert.equal(links.length, 0);
     for (const header of ["", "wrong", sign(body, now - 310), sign(body + " ")])
       assert.equal(await send(body, header), 401);
     assert.equal(await send("{"), 400);
@@ -68,7 +123,7 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
       204,
     );
     assert.equal(
-      await send(JSON.stringify({ ...event, account_id: "acc_other" })),
+      await send(JSON.stringify({ ...event, account_provider: "outlook" })),
       403,
     );
     assert.equal(ids.size, 0);

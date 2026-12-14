@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { inboxApi, selectedWorkspace } from "./api";
 import { usePages } from "./usePages";
 import { LiveInbox } from "./LiveInbox";
+import { ConnectedAccounts } from "./ConnectedAccounts";
 
 export function WorkspaceInbox({
   userId,
@@ -22,8 +23,16 @@ export function WorkspaceInbox({
   );
   const list = usePages(load, false);
   const storageKey = "brevra.workspace." + userId;
+  const [revision, setRevision] = useState(0);
+  const imported = useCallback(() => setRevision((value) => value + 1), []);
   const [preferred, setPreferred] = useState(() => {
     try {
+      if (location.hash.startsWith("#gmail=")) {
+        const returning = sessionStorage.getItem(
+          "brevra.gmail.workspace." + userId,
+        );
+        if (returning) return returning;
+      }
       return localStorage.getItem(storageKey);
     } catch {
       return null;
@@ -116,11 +125,12 @@ export function WorkspaceInbox({
     );
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b border-line bg-white px-4 py-1 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line bg-white px-4 py-1 text-sm">
         {list.rows.length > 1 ? (
-          <label>
+          <label className="max-w-full">
             Arbejdsområde{" "}
             <select
+              className="max-w-full"
               value={workspace.id}
               onChange={(e) => select(e.target.value)}
             >
@@ -132,10 +142,22 @@ export function WorkspaceInbox({
             </select>
           </label>
         ) : (
-          workspace.name
+          <span className="truncate">{workspace.name}</span>
         )}
+        <ConnectedAccounts
+          key={workspace.id}
+          workspace={workspace.id}
+          userId={userId}
+          api={api}
+          onImported={imported}
+        />
       </div>
-      <LiveInbox key={workspace.id} workspace={workspace.id} api={api} />
+      <LiveInbox
+        key={workspace.id}
+        workspace={workspace.id}
+        api={api}
+        revision={revision}
+      />
     </div>
   );
 }

@@ -30,6 +30,24 @@ export type HistoryMessage = {
   createdAt: string;
 };
 export const pageSize = 25;
+export type GmailAccount = {
+  id: string;
+  provider: "google";
+  displayName: string;
+  status:
+    | "active"
+    | "reauth_required"
+    | "paused"
+    | "unavailable"
+    | "disconnected";
+  sync: "importing" | "ready" | "failed";
+};
+export type ConnectionStatus =
+  | "pending"
+  | "verifying"
+  | "connected"
+  | "expired"
+  | "failed";
 export type ConversationUpdate = Partial<
   Pick<Summary, "isUnread" | "isPriority" | "needsReply" | "status">
 >;
@@ -63,6 +81,8 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
       throw new Error("Kunne ikke kontakte Brevra. Kontrollér forbindelsen.");
     }
     if (response.status === 401) return unauthorized();
+    if (response.status === 429)
+      throw new Error("For mange forsøg. Vent 10 minutter, og prøv igen.");
     if (response.status === 404)
       throw new Error(
         "Indholdet findes ikke længere, eller du mangler adgang.",
@@ -79,7 +99,23 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
   const detail = (w: string, c: string) =>
     conversations(w) + "/" + encodeURIComponent(c);
   const page = (offset: number) => `?limit=${pageSize}&offset=${offset}`;
+  const accounts = (w: string) => "/" + encodeURIComponent(w) + "/accounts";
   return {
+    accounts: (w: string, signal: AbortSignal) =>
+      request<GmailAccount[]>(accounts(w), signal),
+    connect: (w: string, signal: AbortSignal, id?: string) =>
+      request<{ connectionId: string; url: string }>(
+        accounts(w) +
+          (id ? "/" + encodeURIComponent(id) + "/reconnect" : "/connect"),
+        signal,
+        undefined,
+        "POST",
+      ),
+    connection: (w: string, id: string, signal: AbortSignal) =>
+      request<{ status: ConnectionStatus }>(
+        accounts(w) + "/connections/" + encodeURIComponent(id),
+        signal,
+      ),
     workspaces: (signal: AbortSignal) => request<Workspace[]>("", signal),
     create: (name: string, signal: AbortSignal) =>
       request<Workspace>("", signal, { name }, "POST"),

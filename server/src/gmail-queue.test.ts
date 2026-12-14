@@ -5,9 +5,16 @@ import { Pool } from "pg";
 import { enqueue } from "./gmail-webhook.js";
 import { processNext } from "./gmail-worker.js";
 import { parseEmail } from "./integrations/unipile/email.js";
+import { once } from "node:events";
+import { createApp } from "./app.js";
+import { workspaceStore } from "./workspaces.js";
+import { enqueueAccount, gmailConnections } from "./gmail-connections.js";
+import { createUnipileClient } from "./integrations/unipile/client.js";
 
 // Explicitly uses a fresh loopback-only fixture. Never load the application's .env.
-test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail persistence", async () => {
+async function fixture(
+  run: (pool: Pool, owner: string, workspace: string) => Promise<void>,
+) {
   const admin = new Pool({
     connectionString: "postgresql://postgres:fixture@127.0.0.1:55369/postgres",
   });
@@ -16,7 +23,6 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
   const pool = new Pool({
     connectionString: "postgresql://postgres:fixture@127.0.0.1:55369/" + name,
   });
-  const external = "acc_fixture";
   try {
     for (const role of ["anon", "authenticated", "service_role"]) {
       if (
@@ -30,7 +36,9 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
     );
     for (const name of [
       "20261201151557_initial_database_schema",
+      "20261201163254_restrict_rls_auto_enable_execute",
       "20261211160000_gmail_webhook_events",
+      "20261214120000_gmail_connections",
     ]) {
       await pool.query(
         await readFile(
@@ -53,15 +61,28 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
         [owner],
       )
     ).rows[0].id;
+    await run(pool, owner, workspace);
+  } finally {
+    await pool.end();
+    await admin.query("DROP DATABASE " + name);
+    await admin.end();
+  }
+}
+
+test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail persistence", () =>
+  fixture(async (pool, owner, workspace) => {
+    const external = "acc_fixture";
     await pool.query(
-      "INSERT INTO connected_accounts(workspace_id,channel,provider,external_account_id,display_name,status) VALUES($1,'email','google',$2,'fixture','active')",
+      "INSERT INTO connected_accounts(workspace_id,channel,provider,external_account_id,display_name,status) VALUES($1,'email','google',$2,'Gmail','active')",
       [workspace, external],
     );
     const event = { id: "evt_fixture", account: external, email: "first" };
     process.env.UNIPILE_EXPECTED_GOOGLE_ACCOUNT_ID = external;
     process.env.UNIPILE_WEBHOOK_WORKSPACE_ID = owner;
-    assert.equal(await enqueue(event, pool), false);
-    process.env.UNIPILE_WEBHOOK_WORKSPACE_ID = workspace;
+    assert.equal(
+      await enqueue({ ...event, account: "acc_unknown" }, pool),
+      false,
+    );
     await Promise.all([enqueue(event, pool), enqueue(event, pool)]);
     assert.equal(
       (await pool.query("SELECT * FROM gmail_webhook_events")).rowCount,
@@ -74,6 +95,12 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
     interrupted.release(true);
     let broken = true;
     const provider = {
+      gmailAccount: async () => ({
+        status: "active",
+        mailbox: "owner@example.test",
+      }),
+      listEmails: async () => ({ emails: [], cursor: undefined }),
+      getThread: async () => [],
       gmailIdentity: async () => "owner@example.test",
       getEmail: async (_: string, id: string) => {
         if (broken) throw Error("Provider timed out.");
@@ -116,6 +143,11 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
     await pool.query(
       "UPDATE conversations SET status='resolved',needs_reply=false",
     );
+    assert.equal(
+      (await pool.query("SELECT display_name FROM connected_accounts")).rows[0]
+        .display_name,
+      "owner@example.test",
+    );
     await enqueue({ ...event, id: "evt_folder" }, pool);
     await enqueue({ ...event, id: "evt_earlier", email: "second" }, pool);
     await Promise.all([
@@ -133,7 +165,8 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
       [{ status: "resolved", needs_reply: false }],
     );
     await enqueue({ ...event, id: "evt_invalid" }, pool);
-    process.env.UNIPILE_WEBHOOK_WORKSPACE_ID = owner;
+    await pool.query("UPDATE connected_accounts SET status='disconnected'");
+    assert.equal(await enqueue(event, pool), false);
     await processNext(pool, provider);
     assert.equal(
       (
@@ -143,9 +176,356 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
       ).rows[0].status,
       "failed",
     );
-  } finally {
-    await pool.end();
-    await admin.query("DROP DATABASE " + name);
-    await admin.end();
-  }
-});
+  }));
+
+test("workspace routes, one-time verification, bounded imports and lifecycle isolation", () =>
+  fixture(async (pool, owner, workspace) => {
+    const other = (
+      await pool.query(
+        "INSERT INTO auth.users VALUES(gen_random_uuid()) RETURNING id",
+      )
+    ).rows[0].id;
+    const second = (
+      await pool.query(
+        "INSERT INTO workspaces(owner_user_id,name) VALUES($1,'second') RETURNING id",
+        [other],
+      )
+    ).rows[0].id;
+    const rights = await pool.query(
+      "SELECT relrowsecurity,has_table_privilege('authenticated',oid,'select') AS readable FROM pg_class WHERE relname='gmail_connections'",
+    );
+    assert.deepEqual(rights.rows, [{ relrowsecurity: true, readable: false }]);
+    const links: { state: string; account_id?: string }[] = [];
+    let health = "running";
+    let partial = true;
+    const email = {
+      object: "Email",
+      id: "same",
+      thread_id: "same",
+      date: "2026-01-05T00:00:00Z",
+      folders: ["INBOX"],
+      is_unread: true,
+      subject: "subject",
+      body_plain: "fixture",
+      snippet: "",
+      from: [{ email: "peer@example.test" }],
+      to: [],
+      cc: [],
+      bcc: [],
+    };
+    const provider = createUnipileClient(
+      {
+        UNIPILE_API_KEY: "fixture",
+        UNIPILE_BASE_URL: "https://api.unipile.com/v2",
+        BREVRA_FRONTEND_ORIGIN: "http://localhost:5173",
+        UNIPILE_CALLBACK_ORIGIN: "https://example.test",
+      },
+      async (input, init) => {
+        const { pathname, searchParams } = new URL(String(input));
+        if (pathname === "/v2/auth/link") {
+          links.push(JSON.parse(String(init?.body)));
+          return Response.json({
+            object: "HostedAuthLink",
+            link: "https://auth.unipile.com/session",
+          });
+        }
+        if (pathname.startsWith("/v2/accounts/")) {
+          const id = pathname.split("/").pop();
+          return Response.json({
+            object: "Account",
+            provider: "google",
+            id,
+            name: id + "@example.test",
+            status: "degraded",
+            is_locked: false,
+            metadata: { products_connection_status: { gmail: health } },
+          });
+        }
+        if (pathname.endsWith("/emails/same")) return Response.json(email);
+        if (pathname.endsWith("/emails") && searchParams.get("limit") === "20")
+          return Response.json({
+            data: partial
+              ? [email, { ...email, id: "bad", thread_id: "bad" }]
+              : [email],
+          });
+        if (pathname.endsWith("/threads/same"))
+          return Response.json({
+            object: "Thread",
+            id: "same",
+            emails: [email],
+          });
+        throw Error("Unexpected request or simulated partial failure");
+      },
+    );
+    const store = gmailConnections(
+      () => pool,
+      () => provider,
+    );
+    const app = createApp(
+      async (token) =>
+        token === "fixture" ? { id: owner, email: null } : null,
+      workspaceStore((sql, values) => pool.query(sql, values)),
+      undefined,
+      undefined,
+      store,
+    );
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    const request = (
+      path: string,
+      method = "GET",
+      id = workspace,
+      token = "fixture",
+      body?: string,
+    ) =>
+      fetch(
+        "http://127.0.0.1:" +
+          address.port +
+          "/api/workspaces/" +
+          id +
+          "/accounts" +
+          path,
+        {
+          method,
+          headers: token ? { authorization: "Bearer " + token } : {},
+          body,
+        },
+      );
+    const work = () => processNext(pool, provider);
+    const add = (account: string, state?: string) =>
+      enqueueAccount(
+        { id: "evt_" + account, account, type: "new", state },
+        pool,
+      );
+    try {
+      assert.equal(
+        (await request("/connect", "POST", workspace, "")).status,
+        401,
+      );
+      assert.equal((await request("/connect", "POST", "bad")).status, 400);
+      assert.equal((await request("/connect", "POST", second)).status, 404);
+      assert.equal(
+        (
+          await request(
+            "/connect",
+            "POST",
+            workspace,
+            "fixture",
+            '{"account_id":"acc_other"}',
+          )
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await request("/connect?redirect=evil", "POST")).status,
+        400,
+      );
+      assert.equal((await request("/connections/bad")).status, 400);
+      assert.equal(
+        (await request("/" + owner + "/reconnect", "POST")).status,
+        404,
+      );
+      assert.equal(links.length, 0);
+      const response = await request("/connect", "POST");
+      assert.equal(response.status, 201);
+      const { connectionId } = await response.json();
+      const progress = async () =>
+        (await (await request("/connections/" + connectionId)).json()).status;
+      assert.equal(await progress(), "pending");
+      assert.equal(await store.status(second, other, connectionId), undefined);
+      const state = links[0].state;
+      assert.equal(state.length, 43);
+      await add("acc_fake");
+      await add("acc_fake", "z".repeat(43));
+      await enqueueAccount(
+        { id: "evt_wrong", type: "reconnect", account: "acc_a", state },
+        pool,
+      );
+      assert.equal(await work(), false);
+      assert.equal(
+        await enqueue(
+          { id: "evt_early", account: "acc_a", email: "same" },
+          pool,
+        ),
+        false,
+      );
+      await Promise.all([add("acc_a", state), add("acc_a", state)]);
+      assert.equal(await progress(), "verifying");
+      await add("acc_fake", state);
+      // Force the last write to fail: no partially linked account can commit.
+      await pool.query(
+        "ALTER TABLE gmail_webhook_events ADD CONSTRAINT injected CHECK(event_type<>'initial')",
+      );
+      await work();
+      assert.equal(await progress(), "verifying");
+      assert.deepEqual(await store.list(workspace, owner), []);
+      await pool.query(
+        "ALTER TABLE gmail_webhook_events DROP CONSTRAINT injected; UPDATE gmail_webhook_events SET next_attempt_at=now()",
+      );
+      await work();
+      assert.equal(await progress(), "connected");
+      await add("acc_fake", state);
+      const [first] = await (await request("")).json();
+      assert.deepEqual(first, {
+        id: first.id,
+        displayName: "acc_a@example.test",
+        provider: "google",
+        status: "active",
+        sync: "importing",
+      });
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT * FROM gmail_webhook_events WHERE event_type='initial'",
+          )
+        ).rowCount,
+        1,
+      );
+      await enqueue({ id: "evt_live", account: "acc_a", email: "same" }, pool);
+      await Promise.all([work(), work()]);
+      assert.equal((await pool.query("SELECT * FROM messages")).rowCount, 1);
+      assert.equal((await store.list(workspace, owner))[0].sync, "importing");
+      partial = false;
+      await pool.query(
+        "UPDATE conversations SET is_priority=true,is_unread=false; UPDATE gmail_webhook_events SET next_attempt_at=now()",
+      );
+      await work();
+      assert.equal((await store.list(workspace, owner))[0].sync, "ready");
+      assert.deepEqual(
+        (await pool.query("SELECT is_priority,is_unread FROM conversations"))
+          .rows,
+        [{ is_priority: true, is_unread: false }],
+      );
+
+      for (const [w, user, account] of [
+        [workspace, owner, "acc_b"],
+        [second, other, "acc_c"],
+        [second, other, "acc_a"],
+      ]) {
+        const session = await store.start(w, user);
+        assert.ok(session.connectionId);
+        await enqueueAccount(
+          {
+            type: "new",
+            id: "evt_link_" + w + account,
+            account,
+            state: links.at(-1)!.state,
+          },
+          pool,
+        );
+        await work();
+        const conflict = w === second && account === "acc_a";
+        assert.equal(
+          (await store.status(w, user, session.connectionId)).status,
+          conflict ? "failed" : "connected",
+        );
+        if (!conflict) await work();
+      }
+      assert.equal((await store.list(workspace, owner)).length, 2);
+      assert.deepEqual(
+        (await store.list(second, other)).map((a) => a.displayName),
+        ["acc_c@example.test"],
+      );
+      assert.equal((await request("", "GET", second)).status, 404);
+      for (const account of ["acc_a", "acc_b", "acc_c"])
+        await enqueue(
+          { id: "evt_mail_" + account, account, email: "same" },
+          pool,
+        );
+      await Promise.all([work(), work(), work()]);
+      assert.deepEqual(
+        (
+          await pool.query(
+            "SELECT a.external_account_id,m.workspace_id FROM messages m JOIN connected_accounts a ON m.connected_account_id=a.id ORDER BY 1",
+          )
+        ).rows.map((r) => [r.external_account_id, r.workspace_id]),
+        [
+          ["acc_a", workspace],
+          ["acc_b", workspace],
+          ["acc_c", second],
+        ],
+      );
+      health = "disconnected";
+      const refresh = {
+        type: "refresh",
+        id: "evt_refresh",
+        account: "acc_a",
+      } as const;
+      await Promise.all([
+        enqueueAccount(refresh, pool),
+        enqueueAccount(refresh, pool),
+      ]);
+      await work();
+      assert.equal(await work(), false);
+      assert.equal(
+        (await store.list(workspace, owner))[0].status,
+        "reauth_required",
+      );
+      assert.equal((await store.start(second, other, first.id)).error, 404);
+      const reconnect = await request("/" + first.id + "/reconnect", "POST");
+      assert.equal(reconnect.status, 201);
+      const link = links.at(-1)!;
+      assert.equal(link.account_id, "acc_a");
+      const event = {
+        type: "reconnect",
+        id: "evt_reconnect",
+        state: link.state,
+        account: "acc_a",
+      } as const;
+      await enqueueAccount({ ...event, account: "acc_b" }, pool);
+      assert.equal(await work(), false);
+      health = "running";
+      await enqueueAccount(event, pool);
+      await work();
+      await work();
+      assert.deepEqual((await store.list(workspace, owner))[0], {
+        ...first,
+        sync: "ready",
+      });
+      assert.equal((await pool.query("SELECT * FROM messages")).rowCount, 3);
+      await enqueueAccount(
+        { type: "remove", id: "evt_remove", account: "acc_a" },
+        pool,
+      );
+      await work();
+      assert.equal(
+        (await store.list(workspace, owner))[0].status,
+        "disconnected",
+      );
+      assert.equal((await pool.query("SELECT * FROM messages")).rowCount, 3);
+      const expired = await store.start(workspace, owner);
+      await pool.query(
+        "UPDATE gmail_connections SET created_at=now()-interval '11 minutes',expires_at=now()-interval '1 minute' WHERE id=$1",
+        [expired.connectionId],
+      );
+      await add("acc_late", links.at(-1)!.state);
+      assert.equal(
+        (await store.status(workspace, owner, expired.connectionId!)).status,
+        "expired",
+      );
+      assert.equal(await work(), false);
+      const attempts = await Promise.all(
+        Array.from({ length: 5 }, () => store.start(workspace, owner)),
+      );
+      assert.equal(attempts.filter((a) => a.error === 429).length, 3);
+      assert.equal(new Set(links.map((l) => l.state)).size, links.length);
+      await add("acc_moved", links.at(-1)!.state);
+      await pool.query("UPDATE workspaces SET owner_user_id=$1 WHERE id=$2", [
+        other,
+        workspace,
+      ]);
+      await work();
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT * FROM connected_accounts WHERE external_account_id='acc_moved'",
+          )
+        ).rowCount,
+        0,
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }));

@@ -1,0 +1,262 @@
+import { useEffect, useRef, useState } from "react";
+import type { ConnectionStatus, GmailAccount, InboxApi } from "./api";
+
+const labels = {
+  active: "Forbundet",
+  reauth_required: "Login påkrævet",
+  unavailable: "Midlertidigt utilgængelig",
+  paused: "Sat på pause",
+  disconnected: "Afbrudt",
+};
+const syncLabels = {
+  importing: "Synkroniserer…",
+  ready: "Klar",
+  failed: "Synkronisering mislykkedes",
+};
+const messages = {
+  pending: "Forbinder… Vi venter på bekræftelse fra Gmail.",
+  verifying: "Forbinder… Vi bekræfter kontoen.",
+  connected: "Gmail-kontoen er forbundet.",
+  expired: "Linket er udløbet. Prøv igen.",
+  failed: "Vi kunne ikke bekræfte Gmail-kontoen. Prøv igen.",
+  duplicate: "Denne konto er allerede tilknyttet. Vælg en anden Gmail-konto.",
+  cancelled: "Forbindelsen blev afbrudt. Prøv igen.",
+};
+const secondary =
+  "rounded-lg bg-mint-soft px-3 py-2 font-semibold text-primary hover:underline disabled:opacity-50";
+
+type Outcome = ConnectionStatus | "duplicate" | "cancelled";
+
+export function ConnectedAccounts({
+  workspace,
+  userId,
+  api,
+  onImported,
+  navigate = (url) => window.location.assign(url),
+}: {
+  workspace: string;
+  userId: string;
+  api: InboxApi;
+  onImported: () => void;
+  navigate?: (url: string) => void;
+}) {
+  const key = "brevra.gmail." + userId + "." + workspace;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const pending = useRef<AbortController | null>(null);
+  const [returned] = useState(
+    () => /^#gmail=(pending|duplicate|cancelled)$/.exec(location.hash)?.[1],
+  );
+  const [request, reload] = useState(returned ? 1 : 0);
+  const [rows, setRows] = useState<GmailAccount[]>();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [outcome, setOutcome] = useState<Outcome | undefined>(
+    returned === "duplicate" || returned === "cancelled" ? returned : undefined,
+  );
+  const importing = useRef(new Set<string>());
+  useEffect(() => {
+    function restore(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      pending.current = null;
+      setBusy(false);
+      if (dialog.current?.open) reload((n) => n + 1);
+    }
+    window.addEventListener("pageshow", restore);
+    if (returned) {
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + location.search,
+      );
+      dialog.current?.showModal();
+      try {
+        sessionStorage.removeItem("brevra.gmail.workspace." + userId);
+        if (returned !== "pending") sessionStorage.removeItem(key);
+      } catch {
+        // The list remains available even if tab storage is blocked.
+      }
+    }
+    return () => {
+      pending.current?.abort();
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [returned, key, userId]);
+
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number | undefined;
+    async function check() {
+      try {
+        let id: string | null = null;
+        try {
+          id = sessionStorage.getItem(key);
+        } catch {
+          // No locally tracked authorization.
+        }
+        const status = id
+          ? (await api.connection(workspace, id, signal)).status
+          : undefined;
+        if (signal.aborted) return;
+        const waiting = status === "pending" || status === "verifying";
+        if (status) {
+          setOutcome(status);
+          if (!waiting) sessionStorage.removeItem(key);
+        }
+        const accounts = await api.accounts(workspace, signal);
+        if (signal.aborted) return;
+        setRows(accounts);
+        setFailure("");
+        if (
+          accounts.some(
+            (a) => a.sync === "ready" && importing.current.has(a.id),
+          ) ||
+          (status === "connected" &&
+            !accounts.some((a) => a.sync === "importing"))
+        )
+          onImported();
+        importing.current = new Set(
+          accounts.filter((a) => a.sync === "importing").map((a) => a.id),
+        );
+        if (waiting || importing.current.size)
+          timer = window.setTimeout(check, 3000);
+      } catch {
+        if (!signal.aborted) setFailure("Kunne ikke hente kontostatus.");
+      }
+    }
+    void check();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [api, workspace, key, request, onImported]);
+
+  async function connect(account?: string) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setFailure("");
+    setOutcome(undefined);
+    try {
+      const result = await api.connect(workspace, controller.signal, account);
+      if (controller.signal.aborted) return;
+      const url = URL.parse(result.url);
+      if (
+        !url ||
+        url.protocol !== "https:" ||
+        url.origin !== "https://auth.unipile.com" ||
+        url.username ||
+        url.password
+      )
+        throw Error("Ugyldigt loginlink.");
+      try {
+        sessionStorage.setItem(key, result.connectionId);
+        sessionStorage.setItem("brevra.gmail.workspace." + userId, workspace);
+      } catch {
+        throw Error("Tillad lagring i browseren for at forbinde Gmail.");
+      }
+      navigate(url.href);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        setBusy(false);
+        setFailure(
+          error instanceof Error
+            ? error.message
+            : "Kunne ikke oprette forbindelsen.",
+        );
+      }
+    }
+  }
+
+  return (
+    <>
+      <button
+        className="min-h-10 font-semibold text-primary hover:underline"
+        aria-haspopup="dialog"
+        onClick={() => {
+          dialog.current?.showModal();
+          reload((n) => n + 1);
+        }}
+      >
+        Forbundne konti
+      </button>
+      <dialog
+        ref={dialog}
+        aria-labelledby="accounts-title"
+        className="m-auto max-h-[90dvh] w-[min(32rem,94vw)] overflow-auto rounded-2xl bg-white text-sm text-ink shadow-card backdrop:bg-deep/50"
+      >
+        <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+          <h2 id="accounts-title" className="text-xl font-semibold">
+            Forbundne konti
+          </h2>
+          <button className={secondary} onClick={() => dialog.current?.close()}>
+            Luk
+          </button>
+        </header>
+        <div className="grid gap-4 p-5">
+          <div aria-live="polite" className="grid gap-3">
+            {outcome && (
+              <p className="rounded-lg bg-panel p-3">{messages[outcome]}</p>
+            )}
+            {failure && (
+              <div role="alert">
+                <p className="mb-2 text-danger">{failure}</p>
+                <button
+                  className={secondary}
+                  onClick={() => reload((n) => n + 1)}
+                >
+                  Prøv igen
+                </button>
+              </div>
+            )}
+            {!rows && !failure && <p>Henter konti…</p>}
+            {rows?.length === 0 && !outcome && (
+              <p>Der er endnu ingen konti i dette arbejdsområde.</p>
+            )}
+            {rows?.map((row) => (
+              <article
+                key={row.id}
+                className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
+              >
+                <h3 className="max-w-full font-semibold wrap-anywhere">
+                  Gmail · {row.displayName}
+                </h3>
+                <p
+                  className={
+                    row.status === "active" ? "text-primary" : "text-muted"
+                  }
+                >
+                  {labels[row.status]}
+                  {row.status === "active" && " · " + syncLabels[row.sync]}
+                </p>
+                {row.status === "reauth_required" && (
+                  <button
+                    disabled={busy}
+                    className={secondary}
+                    onClick={() => void connect(row.id)}
+                  >
+                    Genopret forbindelse
+                  </button>
+                )}
+              </article>
+            ))}
+          </div>
+          <p className="text-muted">
+            Brevra får læseadgang til din mail og henter op til 20 af de seneste
+            samtaler. Du godkender adgangen hos Google.
+          </p>
+          <button
+            disabled={busy}
+            onClick={() => void connect()}
+            className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
+          >
+            {busy ? "Forbinder…" : "Forbind Gmail"}
+          </button>
+        </div>
+      </dialog>
+    </>
+  );
+}

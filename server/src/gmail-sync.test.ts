@@ -144,6 +144,9 @@ test("SQL fixture supports read-only planning, retries, rollback, scoped associa
       CREATE TABLE public.workspaces(id TEXT PRIMARY KEY,owner_user_id TEXT,name,created_at,updated_at);
       INSERT INTO public.workspaces(id,owner_user_id) VALUES ('10000000-0000-0000-0000-000000000001','owner'),('other','someone');
       CREATE TABLE public.connected_accounts(id INTEGER PRIMARY KEY,workspace_id,channel,provider,external_account_id,display_name,status,UNIQUE(provider,external_account_id));
+      INSERT INTO public.connected_accounts VALUES
+        (1,'10000000-0000-0000-0000-000000000001','email','google','acc_a','A','active'),
+        (2,'other','email','google','acc_b','B','active');
       CREATE TABLE public.contacts(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_contact_id,email_address,display_name,UNIQUE(connected_account_id,external_contact_id));
       CREATE TABLE public.conversations(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_conversation_id,contact_id,subject,is_unread,needs_reply,status DEFAULT 'open',is_priority DEFAULT 0,created_at,updated_at,UNIQUE(connected_account_id,external_conversation_id));
       CREATE TABLE public.messages(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_message_id,conversation_id,body,sent_at,direction,status,created_at,UNIQUE(connected_account_id,external_message_id));
@@ -169,7 +172,9 @@ test("SQL fixture supports read-only planning, retries, rollback, scoped associa
           typeof v === "boolean" ? Number(v) : v,
         ]),
       );
-      const rows = db.prepare(sql).all(bindings) as Row[];
+      const rows = db
+        .prepare(sql.replace(/ FOR SHARE$/, ""))
+        .all(bindings) as Row[];
       return { rows, rowCount: rows.length };
     }
     const thread = mapThread([email], email, mailbox);
@@ -190,10 +195,11 @@ test("SQL fixture supports read-only planning, retries, rollback, scoped associa
     fail = true;
     await assert.rejects(run(true));
     assert.deepEqual(
-      (await query("SELECT * FROM public.connected_accounts")).rows,
+      (await query("SELECT * FROM public.conversations")).rows,
       [],
     );
     fail = false;
+    await assert.rejects(run(true, "other", "acc_unassociated"));
     await assert.rejects(run(true, "missing"));
     assert.equal((await run(true)).messages.inserted, 1);
     db.exec(
