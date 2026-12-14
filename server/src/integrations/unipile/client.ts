@@ -281,10 +281,13 @@ export function createUnipileClient(
       signal?: AbortSignal,
     ) {
       const url = new URL(base + "/" + accountPath(id) + "/emails");
-      url.searchParams.set("limit", String(limit));
-      url.searchParams.set("exclude_folder", excludedFolders.join(","));
+      // Unipile's cursor already carries the page size and folder filter.
       if (cursor) url.searchParams.set("cursor", cursor);
-      else if (offset > 0) url.searchParams.set("offset", String(offset));
+      else {
+        url.searchParams.set("limit", String(limit));
+        url.searchParams.set("exclude_folder", excludedFolders.join(","));
+        if (offset > 0) url.searchParams.set("offset", String(offset));
+      }
       const page = await requestJson(url, signal);
       if (
         !record(page) ||

@@ -110,10 +110,12 @@ test("bounded GET-only cursor and offset paging handles overlap and a failed thr
       const url = new URL(String(input));
       assert.equal(init?.method, "GET");
       if (url.pathname.endsWith("/emails")) {
-        assert.equal(
-          url.searchParams.get("exclude_folder"),
-          "SPAM,TRASH,DRAFT",
-        );
+        if (pages && cursor)
+          assert.deepEqual([...url.searchParams], [["cursor", cursor]]);
+        else {
+          assert.equal(url.searchParams.get("limit"), "2");
+          assert.equal(url.searchParams.get("exclude_folder"), "SPAM,TRASH,DRAFT");
+        }
         if (++pages === 1)
           return Response.json({ data: [raw, raw], next_cursor: cursor });
         assert.equal(
