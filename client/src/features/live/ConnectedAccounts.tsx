@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { ConnectionStatus, GmailAccount, InboxApi } from "./api";
+import type {
+  ConnectionStatus,
+  GmailAccount,
+  GmailRecovery,
+  InboxApi,
+} from "./api";
 
 const labels = {
   active: "Forbundet",
@@ -19,7 +24,8 @@ const messages = {
   connected: "Gmail-kontoen er forbundet.",
   expired: "Linket er udløbet. Prøv igen.",
   failed: "Vi kunne ikke bekræfte Gmail-kontoen. Prøv igen.",
-  duplicate: "Denne konto er allerede tilknyttet. Vælg en anden Gmail-konto.",
+  duplicate:
+    "Denne konto er allerede tilknyttet hos Unipile. Se nedenfor, om du kan færdiggøre forbindelsen.",
   cancelled: "Forbindelsen blev afbrudt. Prøv igen.",
 };
 const secondary =
@@ -48,6 +54,7 @@ export function ConnectedAccounts({
   );
   const [request, reload] = useState(returned ? 1 : 0);
   const [rows, setRows] = useState<GmailAccount[]>();
+  const [recoveries, setRecoveries] = useState<GmailRecovery[]>([]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [outcome, setOutcome] = useState<Outcome | undefined>(
@@ -87,6 +94,7 @@ export function ConnectedAccounts({
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
+    let checkedAccounts: string | undefined;
     async function check() {
       try {
         let id: string | null = null;
@@ -119,20 +127,40 @@ export function ConnectedAccounts({
         importing.current = new Set(
           accounts.filter((a) => a.sync === "importing").map((a) => a.id),
         );
-        if (waiting || importing.current.size)
+        const accountIds = accounts.map((a) => a.id).join(",");
+        if (
+          !waiting &&
+          !importing.current.size &&
+          dialog.current?.open &&
+          (checkedAccounts !== accountIds || status === "failed")
+        ) {
+          const options = await api.recoveries(workspace, signal);
+          if (signal.aborted) return;
+          checkedAccounts = accountIds;
+          setRecoveries(options);
+        }
+        if (waiting || importing.current.size) {
           timer = window.setTimeout(check, 3000);
+        } else if (dialog.current?.open && !document.hidden) {
+          timer = window.setTimeout(check, 15000);
+        }
       } catch {
         if (!signal.aborted) setFailure("Kunne ikke hente kontostatus.");
       }
     }
+    function refreshOnReturn() {
+      if (!document.hidden && dialog.current?.open) reload((n) => n + 1);
+    }
+    document.addEventListener("visibilitychange", refreshOnReturn);
     void check();
     return () => {
+      document.removeEventListener("visibilitychange", refreshOnReturn);
       controller.abort();
       window.clearTimeout(timer);
     };
   }, [api, workspace, key, request, onImported]);
 
-  async function connect(account?: string) {
+  async function connect(account?: string, retry = false) {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
@@ -140,7 +168,12 @@ export function ConnectedAccounts({
     setFailure("");
     setOutcome(undefined);
     try {
-      const result = await api.connect(workspace, controller.signal, account);
+      const result = await api.connect(
+        workspace,
+        controller.signal,
+        account,
+        retry,
+      );
       if (controller.signal.aborted) return;
       const url = URL.parse(result.url);
       if (
@@ -213,7 +246,7 @@ export function ConnectedAccounts({
               </div>
             )}
             {!rows && !failure && <p>Henter konti…</p>}
-            {rows?.length === 0 && !outcome && (
+            {rows?.length === 0 && !recoveries.length && !outcome && (
               <p>Der er endnu ingen konti i dette arbejdsområde.</p>
             )}
             {rows?.map((row) => (
@@ -241,6 +274,27 @@ export function ConnectedAccounts({
                     Genopret forbindelse
                   </button>
                 )}
+              </article>
+            ))}
+            {recoveries.map((option) => (
+              <article
+                key={option.id}
+                className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
+              >
+                <h3 className="max-w-full font-semibold wrap-anywhere">
+                  Gmail · {option.displayName}
+                </h3>
+                <p className="text-muted">
+                  Kontoen er endnu ikke forbundet. Vælg adgang til at læse dine
+                  Gmail-beskeder hos Google, og fortsæt.
+                </p>
+                <button
+                  disabled={busy}
+                  className={secondary}
+                  onClick={() => void connect(option.id, true)}
+                >
+                  Færdiggør forbindelse
+                </button>
               </article>
             ))}
           </div>

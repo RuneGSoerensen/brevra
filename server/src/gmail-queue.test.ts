@@ -178,6 +178,111 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
     );
   }));
 
+test("incomplete Google consent can only be finished by the original owner for the signed mailbox", () =>
+  fixture(async (pool, owner, workspace) => {
+    let granted = false;
+    const links: {
+      state: string;
+      account_id?: string;
+      providers?: string[];
+    }[] = [];
+    const provider = createUnipileClient(
+      {
+        UNIPILE_API_KEY: "fixture",
+        UNIPILE_BASE_URL: "https://api.unipile.com/v2",
+        BREVRA_FRONTEND_ORIGIN: "http://localhost:5173",
+        UNIPILE_CALLBACK_ORIGIN: "https://example.test",
+      },
+      async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v2/auth/link") {
+          links.push(JSON.parse(String(init?.body)));
+          return Response.json({
+            object: "HostedAuthLink",
+            link: "https://auth.unipile.com/fixture",
+          });
+        }
+        assert.equal(path, "/v2/accounts/acc_retry");
+        return Response.json({
+          object: "Account",
+          provider: "google",
+          id: "acc_retry",
+          name: "retry@example.test",
+          status: "running",
+          is_locked: false,
+          metadata: {},
+          oauth_scope: granted
+            ? "openid email https://www.googleapis.com/auth/gmail.readonly"
+            : "openid email",
+        });
+      },
+    );
+    const store = gmailConnections(
+      () => pool,
+      () => provider,
+    );
+    const first = await store.start(workspace, owner);
+    const id = first.connectionId!;
+    const account = "acc_retry";
+    assert.deepEqual(await store.recoveries(workspace, owner), []);
+    assert.equal(
+      (await store.start(workspace, owner, undefined, id)).error,
+      404,
+    );
+    await enqueueAccount(
+      { type: "new", account, state: links[0].state, id: "evt_add" },
+      pool,
+    );
+    await processNext(pool, provider);
+    assert.deepEqual(await store.list(workspace, owner), []);
+    assert.deepEqual(await store.recoveries(workspace, owner), [
+      { id, displayName: "retry@example.test" },
+    ]);
+    const other = (
+      await pool.query(
+        "INSERT INTO workspaces(owner_user_id,name) VALUES($1,'other') RETURNING id",
+        [owner],
+      )
+    ).rows[0].id;
+    assert.deepEqual(await store.recoveries(other, owner), []);
+    assert.equal((await store.start(other, owner, undefined, id)).error, 404);
+    assert.equal(
+      (await store.start(workspace, other, undefined, id)).error,
+      404,
+    );
+    const retry = await store.start(workspace, owner, undefined, id);
+    assert.equal(links[1].account_id, account);
+    assert.equal(links[1].providers, undefined);
+    assert.notEqual(links[1].state, links[0].state);
+    const event = {
+      type: "reconnect" as const,
+      id: "evt_retry",
+      account,
+      state: links[1].state,
+    };
+    await enqueueAccount({ ...event, account: "acc_other" }, pool);
+    await enqueueAccount({ ...event, type: "new" }, pool);
+    assert.equal(await processNext(pool, provider), false);
+    granted = true;
+    await Promise.all([
+      enqueueAccount(event, pool),
+      enqueueAccount(event, pool),
+    ]);
+    await processNext(pool, provider);
+    assert.equal(
+      (await store.status(workspace, owner, retry.connectionId!)).status,
+      "connected",
+    );
+    const accounts = await store.list(workspace, owner);
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0].sync, "importing");
+    assert.deepEqual(await store.recoveries(workspace, owner), []);
+    assert.equal(
+      (await store.start(workspace, owner, undefined, id)).error,
+      404,
+    );
+  }));
+
 test("workspace routes, one-time verification, bounded imports and lifecycle isolation", () =>
   fixture(async (pool, owner, workspace) => {
     const other = (
@@ -323,6 +428,16 @@ test("workspace routes, one-time verification, bounded imports and lifecycle iso
         400,
       );
       assert.equal((await request("/connections/bad")).status, 400);
+      assert.equal((await request("/recoveries", "GET", second)).status, 404);
+      assert.deepEqual(await (await request("/recoveries")).json(), []);
+      assert.equal(
+        (await request("/connections/bad/retry", "POST")).status,
+        400,
+      );
+      assert.equal(
+        (await request("/connections/" + owner + "/retry", "POST")).status,
+        404,
+      );
       assert.equal(
         (await request("/" + owner + "/reconnect", "POST")).status,
         404,

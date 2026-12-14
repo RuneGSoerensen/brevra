@@ -5,6 +5,24 @@ import { createUnipileClient } from "./integrations/unipile/client.js";
 
 const digest = (state: string) => createHash("sha256").update(state).digest();
 
+// Recovery still creates the first Brevra association, but Unipile will send
+// account.reconnect. Bind the fresh nonce to that event and that account.
+const recoveryDigest = (state: string, external: string) =>
+  digest(`recover:${external}:${state}`);
+
+// Only a previously claimed, signed verification job proves which provider
+// account this owner can retry. A duplicate redirect alone proves nothing.
+const recoverable = `
+  SELECT DISTINCT ON (j.external_account_id) c.id, j.external_account_id, c.created_at
+  FROM public.gmail_connections c
+  JOIN public.workspaces w ON w.id=c.workspace_id AND w.owner_user_id=c.user_id
+  JOIN public.gmail_webhook_events j ON j.connection_id=c.id AND j.workspace_id=c.workspace_id
+  WHERE c.workspace_id=$1 AND c.user_id=$2 AND c.kind='new' AND c.status='failed'
+    AND j.event_type='verify' AND j.status='failed' AND j.error_class='invalid_event'
+    AND NOT EXISTS (SELECT 1 FROM public.connected_accounts a
+                    WHERE a.provider='google' AND a.external_account_id=j.external_account_id)
+  ORDER BY j.external_account_id, c.created_at DESC`;
+
 export function gmailConnections(
   database: () => Pool = getDatabasePool,
   provider = () => createUnipileClient(),
@@ -40,7 +58,36 @@ export function gmailConnections(
       return result.rows[0];
     },
 
-    async start(workspace: string, user: string, account?: string) {
+    async recoveries(workspace: string, user: string) {
+      const { rows } = await database().query<{
+        id: string;
+        external_account_id: string;
+      }>(
+        `SELECT * FROM (${recoverable}) candidates ORDER BY created_at DESC LIMIT 3`,
+        [workspace, user],
+      );
+      const results = await Promise.all(
+        rows.map(async (row) => {
+          try {
+            const { mailbox, status } = await provider().gmailAccount(
+              row.external_account_id,
+            );
+            if (status === "ineligible" || status === "active")
+              return { id: row.id, displayName: mailbox };
+          } catch {
+            // A removed or unverifiable mailbox must never be offered.
+          }
+        }),
+      );
+      return results.filter((row) => row !== undefined);
+    },
+
+    async start(
+      workspace: string,
+      user: string,
+      account?: string,
+      retry?: string,
+    ) {
       const pool = database();
       const db = await pool.connect();
       const state = randomBytes(32).toString("base64url");
@@ -60,7 +107,17 @@ export function gmailConnections(
           await db.query("ROLLBACK");
           return { error: 404 } as const;
         }
-        if (account) {
+        if (retry) {
+          const target = await db.query(
+            `SELECT external_account_id FROM (${recoverable}) candidates WHERE id=$3`,
+            [workspace, user, retry],
+          );
+          if (!target.rowCount || account) {
+            await db.query("ROLLBACK");
+            return { error: 404 } as const;
+          }
+          external = target.rows[0].external_account_id;
+        } else if (account) {
           const target = await db.query(
             `SELECT external_account_id FROM public.connected_accounts
              WHERE workspace_id=$1 AND id=$2 AND provider='google' AND channel='email'
@@ -84,7 +141,7 @@ export function gmailConnections(
             user,
             account ? "reconnect" : "new",
             account,
-            digest(state),
+            retry && external ? recoveryDigest(state, external) : digest(state),
           ],
         );
         await db.query("COMMIT");
@@ -133,8 +190,10 @@ export async function enqueueAccount(
       `WITH claimed AS (
          UPDATE public.gmail_connections c SET status='verifying'
          FROM public.workspaces w WHERE w.id=c.workspace_id AND w.owner_user_id=c.user_id
-         AND c.state_hash=$1 AND c.status='pending' AND c.expires_at>clock_timestamp()
-         AND c.kind=$2 AND (c.kind='new' OR EXISTS (
+         AND c.status='pending' AND c.expires_at>clock_timestamp()
+         AND ((c.state_hash=$1 AND c.kind=$2)
+              OR (c.state_hash=$5 AND c.kind='new' AND $2='reconnect'))
+         AND (c.kind='new' OR EXISTS (
            SELECT 1 FROM public.connected_accounts a WHERE a.id=c.account_id
            AND a.workspace_id=c.workspace_id AND a.external_account_id=$3
            AND a.provider='google' AND a.channel='email' AND a.status<>'disconnected'
@@ -142,7 +201,13 @@ export async function enqueueAccount(
        ) INSERT INTO public.gmail_webhook_events
            (event_id,event_type,external_account_id,workspace_id,connection_id)
          SELECT $4,'verify',$3,workspace_id,id FROM claimed`,
-      [digest(event.state), event.type, event.account, event.id],
+      [
+        digest(event.state),
+        event.type,
+        event.account,
+        event.id,
+        recoveryDigest(event.state, event.account),
+      ],
     );
     return;
   }

@@ -34,6 +34,21 @@ export function accountRoutes(
   router.get<Params>("/", async (req, res) => {
     res.json(await accounts.list(req.params.workspaceId, req.authUser!.id));
   });
+  router.get<Params>("/recoveries", async (req, res) => {
+    res.json(
+      await accounts.recoveries(req.params.workspaceId, req.authUser!.id),
+    );
+  });
+  router.post<Params>("/connections/:id/retry", async (req, res) => {
+    const result = await accounts.start(
+      req.params.workspaceId,
+      req.authUser!.id,
+      undefined,
+      req.params.id,
+    );
+    if (result.error) res.sendStatus(result.error);
+    else res.status(201).json(result);
+  });
   router.get<Params>("/connections/:id", async (req, res) => {
     const row = await accounts.status(
       req.params.workspaceId,

@@ -22,6 +22,8 @@ async function run() {
   let connection = "pending";
   let sync = "importing";
   let action = "";
+  let recovery = false;
+  let added = false;
   const summary = (id: string) => ({
     id,
     contactDisplayName: null,
@@ -57,8 +59,24 @@ async function run() {
       }
       if (path.endsWith("/connections/session"))
         return reply({ status: connection });
+      if (path.endsWith("/recoveries"))
+        return reply(
+          recovery && !added
+            ? [{ id: "prior", displayName: "new@example.test" }]
+            : [],
+        );
       if (path.includes("/b/")) return reply([]);
       return reply([
+        ...(added
+          ? [
+              {
+                id: "three",
+                displayName: "new@example.test",
+                status: "active",
+                sync: "ready",
+              },
+            ]
+          : []),
         {
           id: "one",
           displayName: "one@example.test",
@@ -352,6 +370,28 @@ async function run() {
     await render(result);
     check(text().includes(message), "Failed authorization " + result);
   }
+  recovery = true;
+  await accountPanel("recover");
+  check(
+    text().includes("new@example.test") &&
+      text().includes("endnu ikke forbundet"),
+    "Incomplete Gmail access",
+  );
+  await click("Færdiggør forbindelse");
+  check(
+    action === "/api/workspaces/a/accounts/connections/prior/retry",
+    "Retry signed connection",
+  );
+  await accountPanel("return");
+  added = true;
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  check(
+    !text().includes("Færdiggør forbindelse") &&
+      text().includes("new@example.test"),
+    "Refresh accounts on return",
+  );
   globalThis.fetch = async () => reply({}, 401);
   await inboxApi("fixture", unauthorized)
     .workspaces(signal)

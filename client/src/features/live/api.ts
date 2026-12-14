@@ -30,6 +30,7 @@ export type HistoryMessage = {
   createdAt: string;
 };
 export const pageSize = 25;
+export type GmailRecovery = { id: string; displayName: string };
 export type GmailAccount = {
   id: string;
   provider: "google";
@@ -103,10 +104,16 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
   return {
     accounts: (w: string, signal: AbortSignal) =>
       request<GmailAccount[]>(accounts(w), signal),
-    connect: (w: string, signal: AbortSignal, id?: string) =>
+    recoveries: (w: string, signal: AbortSignal) =>
+      request<GmailRecovery[]>(accounts(w) + "/recoveries", signal),
+    connect: (w: string, signal: AbortSignal, id?: string, retry = false) =>
       request<{ connectionId: string; url: string }>(
         accounts(w) +
-          (id ? "/" + encodeURIComponent(id) + "/reconnect" : "/connect"),
+          (id && retry
+            ? "/connections/" + encodeURIComponent(id) + "/retry"
+            : id
+              ? "/" + encodeURIComponent(id) + "/reconnect"
+              : "/connect"),
         signal,
         undefined,
         "POST",
