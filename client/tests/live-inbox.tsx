@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { WorkspaceInbox } from "../src/features/live/WorkspaceInbox";
 import { inboxApi } from "../src/features/live/api";
+import { ConnectedAccounts } from "../src/features/live/ConnectedAccounts";
 
 async function run() {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -18,6 +19,11 @@ async function run() {
   let updateSignal: AbortSignal | undefined;
   let updateBody = "";
   const calls: string[] = [];
+  let connection = "pending";
+  let sync = "importing";
+  let action = "";
+  let recovery = false;
+  let added = false;
   const summary = (id: string) => ({
     id,
     contactDisplayName: null,
@@ -43,6 +49,50 @@ async function run() {
       throw Error("Missing bearer");
     calls.push(path);
     if (fail) return reply({}, 503);
+    if (path.includes("/accounts")) {
+      if (init?.method === "POST") {
+        action = path;
+        return reply(
+          { connectionId: "session", url: "https://auth.unipile.com/fixture" },
+          201,
+        );
+      }
+      if (path.endsWith("/connections/session"))
+        return reply({ status: connection });
+      if (path.endsWith("/recoveries"))
+        return reply(
+          recovery && !added
+            ? [{ id: "prior", displayName: "new@example.test" }]
+            : [],
+        );
+      if (path.includes("/b/")) return reply([]);
+      return reply([
+        ...(added
+          ? [
+              {
+                id: "three",
+                displayName: "new@example.test",
+                status: "active",
+                sync: "ready",
+              },
+            ]
+          : []),
+        {
+          id: "one",
+          displayName: "one@example.test",
+          provider: "google",
+          status: "active",
+          sync,
+        },
+        {
+          id: "two",
+          displayName: "two@example.test",
+          provider: "google",
+          status: "reauth_required",
+          sync: "ready",
+        },
+      ]);
+    }
     if (path === "/api/workspaces") {
       if (init?.method === "POST") {
         writes++;
@@ -219,6 +269,12 @@ async function run() {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   check(text().includes("Historik Samtale 0"), "Workspace switch");
+  await click("Forbundne konti");
+  check(
+    text().includes("one@example.test") && text().includes("Login påkrævet"),
+    "Gmail accounts",
+  );
+  await click("Luk");
   await act(async () => control("Behandlet").click());
   await act(async () => {
     select.value = "b";
@@ -233,12 +289,109 @@ async function run() {
     !text().includes("Uddrag") && !text().includes("Historik"),
     "Workspace isolation",
   );
+  await click("Forbundne konti");
+  check(
+    !text().includes("one@example.test") && text().includes("ingen konti"),
+    "Account isolation",
+  );
+  await click("Luk");
   fail = true;
   await render("third");
   check(!!container.querySelector('[role="alert"]'), "Failure");
   fail = false;
   await click("Prøv igen");
   check(text().includes("Uddrag"), "Retry");
+  let navigated = "";
+  const accountPanel = async (id: string) => {
+    await act(async () =>
+      root.render(
+        <ConnectedAccounts
+          key={id}
+          api={inboxApi("fixture", unauthorized)}
+          userId="fourth"
+          workspace="a"
+          onImported={() => {}}
+          navigate={(url) => {
+            navigated = url;
+          }}
+        />,
+      ),
+    );
+    await click("Forbundne konti");
+  };
+  await accountPanel("connect");
+  await click("Forbind Gmail");
+  check(
+    action === "/api/workspaces/a/accounts/connect" &&
+      navigated === "https://auth.unipile.com/fixture" &&
+      text().includes("Forbinder…"),
+    "Hosted Auth redirect",
+  );
+  history.replaceState(null, "", "/#gmail=pending");
+  await render("fourth");
+  check(
+    container.querySelector("dialog")?.open &&
+      text().includes("venter på bekræftelse"),
+    "Early callback",
+  );
+  await click("Luk");
+  connection = "connected";
+  await click("Forbundne konti");
+  check(
+    text().includes("Gmail-kontoen er forbundet") &&
+      text().includes("Synkroniserer"),
+    "Verified import",
+  );
+  const inboxLoads = () =>
+    calls.filter((path) => path.includes("/a/conversations?")).length;
+  const before = inboxLoads();
+  sync = "ready";
+  await click("Luk");
+  await click("Forbundne konti");
+  check(
+    text().includes("Forbundet · Klar") && inboxLoads() > before,
+    "Refresh after import",
+  );
+  await accountPanel("reconnect");
+  await click("Genopret forbindelse");
+  check(
+    action === "/api/workspaces/a/accounts/two/reconnect",
+    "Reconnect existing account",
+  );
+  connection = "expired";
+  history.replaceState(null, "", "/#gmail=pending");
+  await render("fourth");
+  check(text().includes("udløbet"), "Expired authorization");
+  for (const [result, message] of [
+    ["cancelled", "blev afbrudt"],
+    ["duplicate", "allerede tilknyttet"],
+  ]) {
+    history.replaceState(null, "", "/#gmail=" + result);
+    await render(result);
+    check(text().includes(message), "Failed authorization " + result);
+  }
+  recovery = true;
+  await accountPanel("recover");
+  check(
+    text().includes("new@example.test") &&
+      text().includes("endnu ikke forbundet"),
+    "Incomplete Gmail access",
+  );
+  await click("Færdiggør forbindelse");
+  check(
+    action === "/api/workspaces/a/accounts/connections/prior/retry",
+    "Retry signed connection",
+  );
+  await accountPanel("return");
+  added = true;
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  check(
+    !text().includes("Færdiggør forbindelse") &&
+      text().includes("new@example.test"),
+    "Refresh accounts on return",
+  );
   globalThis.fetch = async () => reply({}, 401);
   await inboxApi("fixture", unauthorized)
     .workspaces(signal)

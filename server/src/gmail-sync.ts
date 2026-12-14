@@ -32,12 +32,12 @@ async function sync() {
   const external = process.env.UNIPILE_EXPECTED_GOOGLE_ACCOUNT_ID;
   if (!external) throw new UnipileError("Missing development account ID.");
   const source = createUnipileClient();
-  const mailbox = await source.gmailIdentity(external);
   const pool = getDatabasePool();
   try {
     const db = await pool.connect();
     try {
-      await inspectTarget(db, workspace, external);
+      const account = await inspectTarget(db, workspace, external);
+      const mailbox = await source.gmailIdentity(external);
       const history = await collectHistory(source, external, mailbox, limit);
       const totals = stats();
       let skippedMessages = 0;
@@ -53,6 +53,7 @@ async function sync() {
             thread,
             !!values.apply,
             plannedContacts,
+            account,
           );
           for (const entity of [
             "contacts",

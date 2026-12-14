@@ -1,11 +1,13 @@
-﻿import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import { pageSize } from "./api";
 
 // Each mounted caller owns one workspace/conversation. Keep previous pages during retries.
 export function usePages<T extends { id: string }>(
   load: (offset: number, signal: AbortSignal) => Promise<T[]>,
   paged = true,
+  revision = 0,
 ) {
+  const refreshed = useRef(revision);
   const [request, setRequest] = useState({ offset: 0 });
   const [state, setState] = useState<{
     rows: T[];
@@ -76,6 +78,10 @@ export function usePages<T extends { id: string }>(
         running = false;
       }
     }
+    if (refreshed.current !== revision) {
+      refreshed.current = revision;
+      void refreshVisiblePages();
+    }
     const timer = window.setInterval(refreshVisiblePages, 60000);
     document.addEventListener("visibilitychange", refreshVisiblePages);
     return () => {
@@ -83,7 +89,7 @@ export function usePages<T extends { id: string }>(
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshVisiblePages);
     };
-  }, [paged, load, request, state.completed, state.next]);
+  }, [paged, load, request, state.completed, state.next, revision]);
   return {
     rows: state.rows,
     replaceRow: (updated: T) =>

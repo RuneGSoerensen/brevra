@@ -4,9 +4,133 @@ import { createUnipileClient } from "./client.js";
 
 const key = "test-private-value";
 const env = {
+  UNIPILE_CALLBACK_ORIGIN: "https://receiver.example.test",
+  BREVRA_FRONTEND_ORIGIN: "http://localhost:5173",
   UNIPILE_API_KEY: key,
   UNIPILE_BASE_URL: "https://api.unipile.com/v2",
 };
+
+test("v2 Hosted Auth uses mutually exclusive Google and reconnect variants with read-only permissions", async () => {
+  for (const id of [undefined, "acc_one"]) {
+    let payload;
+    const expires = new Date(Date.now() + 600000);
+    const link = "https://auth.unipile.com/session";
+    const client = createUnipileClient(env, async (url, init) => {
+      payload = {
+        url: String(url),
+        method: init?.method,
+        redirect: init?.redirect,
+        body: JSON.parse(String(init?.body)),
+      };
+      return Response.json({ object: "HostedAuthLink", link });
+    });
+    assert.equal(await client.hostedLink("nonce", expires, id), link);
+    assert.deepEqual(payload, {
+      url: "https://api.unipile.com/v2/auth/link",
+      method: "POST",
+      redirect: "error",
+      body: {
+        state: "nonce",
+        expires_on: expires.toISOString(),
+        redirect_uri:
+          env.UNIPILE_CALLBACK_ORIGIN + "/api/webhooks/unipile/return",
+        config: {
+          google: {
+            oauth_scope: [
+              "openid",
+              "email",
+              "https://www.googleapis.com/auth/gmail.readonly",
+            ],
+          },
+        },
+        ...(id ? { account_id: id } : { providers: ["google"] }),
+      },
+    });
+  }
+});
+
+test("Hosted Auth rejects malformed links, credentials, lookalikes and invalid callback origins", async () => {
+  for (const link of [
+    undefined,
+    null,
+    "",
+    "http://auth.unipile.com/session",
+    "https://auth.unipile.com.evil.test",
+    "https://key@auth.unipile.com/login",
+    "https://auth.unipile.com:8443/login",
+    "javascript:alert(1)",
+  ]) {
+    const client = createUnipileClient(env, async () =>
+      Response.json({ object: "HostedAuthLink", link }),
+    );
+    await assert.rejects(
+      client.hostedLink("nonce", new Date()),
+      /Invalid Hosted Auth/,
+    );
+  }
+  for (const origin of [
+    "http://receiver.test",
+    "https://receiver.test/path",
+    "https://receiver.test?next=evil",
+  ]) {
+    const client = createUnipileClient(
+      { ...env, UNIPILE_CALLBACK_ORIGIN: origin },
+      async () => {
+        throw Error();
+      },
+    );
+    await assert.rejects(
+      client.hostedLink("nonce", new Date()),
+      /Invalid Gmail return/,
+    );
+  }
+});
+
+test("direct verification rejects substitution and distinguishes Gmail from other products and locks", async () => {
+  const verify = (fields: object) =>
+    createUnipileClient(env, async () =>
+      Response.json({
+        ...account,
+        name: "test@example.test",
+        is_locked: false,
+        ...fields,
+      }),
+    ).gmailAccount("acc_one");
+  await assert.rejects(verify({ provider: "outlook" }));
+  await assert.rejects(verify({ id: "acc_other" }));
+  assert.equal((await verify({ is_locked: true })).status, "paused");
+  for (const [gmail, expected] of [
+    ["running", "active"],
+    ["errored", "unavailable"],
+    ["disconnected", "reauth_required"],
+  ]) {
+    assert.equal(
+      (
+        await verify({
+          status: "partial",
+          metadata: {
+            products_connection_status: { gmail, calendar: "disconnected" },
+          },
+        })
+      ).status,
+      expected,
+    );
+  }
+  assert.equal(
+    (await verify({ metadata: {}, oauth_scope: "openid,email" })).status,
+    "ineligible",
+  );
+  assert.equal(
+    (
+      await verify({
+        metadata: {},
+        oauth_scope:
+          "openid,email,https://www.googleapis.com/auth/gmail.readonly",
+      })
+    ).status,
+    "active",
+  );
+});
 const account = {
   object: "Account",
   id: "acc_one",
@@ -22,7 +146,7 @@ const page = (data: unknown[], has_more = false) =>
   Response.json({ object: "Accounts", data, has_more });
 
 test("requires both settings and accepts only the v2 HTTPS base", () => {
-  for (const name of Object.keys(env)) {
+  for (const name of ["UNIPILE_API_KEY", "UNIPILE_BASE_URL"]) {
     assert.throws(
       () => createUnipileClient({ ...env, [name]: "" }),
       new RegExp(name),

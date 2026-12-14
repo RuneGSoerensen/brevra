@@ -5,17 +5,25 @@ import { workspaceRoutes } from "./workspace-routes.js";
 import { workspaceStore } from "./workspaces.js";
 import { conversationStore } from "./conversations.js";
 import { messageStore } from "./messages.js";
+import { gmailConnections } from "./gmail-connections.js";
 
 export function createApp(
   verifyAccessToken?: VerifyAccessToken,
   store = workspaceStore(),
   conversations = conversationStore(),
   messages = messageStore(),
+  accounts = gmailConnections(),
 ) {
   const app = express();
   app.use(
     "/api/workspaces",
-    workspaceRoutes(verifyAccessToken, store, conversations, messages),
+    workspaceRoutes(
+      verifyAccessToken,
+      store,
+      conversations,
+      messages,
+      accounts,
+    ),
   );
   app.use("/api/webhooks/unipile", webhookRoute());
   app.use(express.json());

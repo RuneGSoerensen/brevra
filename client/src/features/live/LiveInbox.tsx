@@ -21,7 +21,7 @@ import {
 } from "./api";
 import { usePages } from "./usePages";
 
-type Context = { workspace: string; api: InboxApi };
+type Context = { workspace: string; api: InboxApi; revision: number };
 const action =
   "my-2 rounded-lg bg-mint-soft px-3 py-2 text-sm font-semibold text-primary";
 const statuses = {
@@ -68,6 +68,7 @@ function PageControls({
 function Thread({
   api,
   workspace,
+  revision,
   summary,
   saving,
   error,
@@ -94,6 +95,8 @@ function Thread({
         api.messages(workspace, id, offset, signal),
       [api, workspace, id],
     ),
+    true,
+    revision,
   );
   const fetched = detail.rows[0];
   if (!fetched) return <PageControls page={detail} label="samtale" />;
@@ -169,13 +172,15 @@ function Thread({
   );
 }
 
-export function LiveInbox({ workspace, api }: Context) {
+export function LiveInbox({ workspace, api, revision }: Context) {
   const list = usePages(
     useCallback(
       (offset: number, signal: AbortSignal) =>
         api.conversations(workspace, offset, signal),
       [api, workspace],
     ),
+    true,
+    revision,
   );
   const [chosen, choose] = useState<string>();
   const [view, setView] = useState<WorkspaceView>("inbox");
@@ -321,6 +326,7 @@ export function LiveInbox({ workspace, api }: Context) {
         {selected ? (
           <Thread
             key={selected.id}
+            revision={revision}
             workspace={workspace}
             api={api}
             summary={selected}

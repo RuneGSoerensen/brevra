@@ -5,6 +5,8 @@ import type { workspaceStore } from "./workspaces.js";
 import { conversationRoutes, uuid } from "./conversation-routes.js";
 import type { conversationStore } from "./conversations.js";
 import type { messageStore } from "./messages.js";
+import { accountRoutes } from "./account-routes.js";
+import type { gmailConnections } from "./gmail-connections.js";
 
 function workspaceName(body: unknown): string | null {
   if (
@@ -26,6 +28,7 @@ export function workspaceRoutes(
   store: ReturnType<typeof workspaceStore>,
   conversations: ReturnType<typeof conversationStore>,
   messages: ReturnType<typeof messageStore>,
+  accounts: ReturnType<typeof gmailConnections>,
 ) {
   const router = express.Router();
   router.use((_req, res, next) => {
@@ -33,7 +36,11 @@ export function workspaceRoutes(
     next();
   });
   router.use(requireAuth(verify));
-  router.use("/:workspaceId/conversations", conversationRoutes(store, conversations, messages));
+  router.use("/:workspaceId/accounts", accountRoutes(store, accounts));
+  router.use(
+    "/:workspaceId/conversations",
+    conversationRoutes(store, conversations, messages),
+  );
 
   router.get("/", async (req, res) => {
     res.json(await store.listOwned(req.authUser!.id));

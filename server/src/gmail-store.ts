@@ -7,6 +7,7 @@ export async function inspectTarget(
   db: Session,
   workspace: string,
   external: string,
+  lock = false,
 ) {
   const owner = await db.query(
     "SELECT id FROM public.workspaces WHERE id=$1 AND owner_user_id IS NOT NULL",
@@ -14,13 +15,14 @@ export async function inspectTarget(
   );
   if (!owner.rowCount) throw Error("Workspace unavailable.");
   const account = await db.query(
-    "SELECT id,workspace_id,channel FROM public.connected_accounts WHERE provider='google' AND external_account_id=$1",
+    "SELECT id,workspace_id,channel FROM public.connected_accounts WHERE provider='google' AND status='active' AND external_account_id=$1" +
+      (lock ? " FOR SHARE" : ""),
     [external],
   );
   const row = account.rows[0];
-  if (row && (row.workspace_id !== workspace || row.channel !== "email"))
+  if (!row || row.workspace_id !== workspace || row.channel !== "email")
     throw Error("Account association conflict.");
-  return row?.id as string | undefined;
+  return row.id as string;
 }
 
 function counters() {
@@ -41,11 +43,12 @@ export async function persistThread(
   thread: GmailThread,
   apply: boolean,
   plannedContacts: Set<string>,
-  webHookAccount?: string,
+  expectedAccount?: string,
+  inTransaction = false,
 ) {
   const counts = stats();
   if (!thread.messages.length) return counts;
-  if (!webHookAccount)
+  if (!inTransaction)
     await db.query(
       apply ? "BEGIN" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
     );
@@ -54,23 +57,10 @@ export async function persistThread(
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         external,
       ]);
-    let account = await inspectTarget(db, workspace, external);
-    if (webHookAccount && account !== webHookAccount)
+    const account = await inspectTarget(db, workspace, external, apply);
+    if (expectedAccount && account !== expectedAccount)
       throw Error("Account association conflict.");
-    if (apply && !webHookAccount) {
-      const result = await db.query(
-        `INSERT INTO public.connected_accounts
-        (workspace_id,channel,provider,external_account_id,display_name,status)
-        VALUES ($1,'email','google',$2,'Gmail','active')
-        ON CONFLICT (provider,external_account_id) DO UPDATE SET status='active'
-        WHERE connected_accounts.workspace_id=excluded.workspace_id AND connected_accounts.channel='email'
-        RETURNING id`,
-        [workspace, external],
-      );
-      if (!result.rowCount) throw Error("Account association conflict.");
-      account = result.rows[0].id;
-    }
-    const scope = [workspace, account ?? null];
+    const scope = [workspace, account];
     const conversation = await db.query(
       `SELECT id FROM public.conversations WHERE workspace_id=$1
       AND connected_account_id=$2 AND external_conversation_id=$3`,
@@ -148,11 +138,11 @@ export async function persistThread(
         counts.messages.inserted++;
       } else counts.messages.planned++;
     }
-    if (!webHookAccount) await db.query("COMMIT");
+    if (!inTransaction) await db.query("COMMIT");
     if (newContact) plannedContacts.add(peer.email);
     return counts;
   } catch (error) {
-    if (!webHookAccount) await db.query("ROLLBACK");
+    if (!inTransaction) await db.query("ROLLBACK");
     throw error;
   }
 }

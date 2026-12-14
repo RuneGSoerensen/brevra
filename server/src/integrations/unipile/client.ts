@@ -32,6 +32,25 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export class UnipileError extends Error {}
+export class InvalidMailbox extends UnipileError {}
+
+const readScope = "https://www.googleapis.com/auth/gmail.readonly";
+
+export function callbackOrigin(value: string | undefined, local = false) {
+  const url = value && URL.parse(value);
+  if (
+    !url ||
+    url.origin !== value ||
+    (url.protocol !== "https:" &&
+      !(
+        local &&
+        url.protocol === "http:" &&
+        ["localhost", "127.0.0.1"].includes(url.hostname)
+      ))
+  )
+    throw new UnipileError("Invalid Gmail return origin.");
+  return url.origin;
+}
 
 function malformed(): never {
   throw new UnipileError("Invalid Unipile account-list response.");
@@ -100,13 +119,20 @@ export function createUnipileClient(
     throw new UnipileError("Invalid UNIPILE_BASE_URL.");
 
   const headers = { "X-API-KEY": key, Accept: "application/json" };
-  async function get(url: URL, signal?: AbortSignal): Promise<unknown> {
+  async function requestJson(
+    url: URL,
+    signal?: AbortSignal,
+    body?: object,
+  ): Promise<unknown> {
     const deadline = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
     try {
       const response = await request(url, {
-        method: "GET",
-        headers,
+        method: body ? "POST" : "GET",
+        headers: body
+          ? { ...headers, "Content-Type": "application/json" }
+          : headers,
+        body: body && JSON.stringify(body),
         redirect: "error",
         signal: combined,
       });
@@ -134,11 +160,99 @@ export function createUnipileClient(
     return encodeURIComponent(id);
   }
 
+  async function gmailAccount(id: string, signal?: AbortSignal) {
+    const raw = await requestJson(
+      new URL(base + "/accounts/" + accountPath(id)),
+      signal,
+    );
+    const account = parseAccount(raw);
+    if (
+      !record(raw) ||
+      account.id !== id ||
+      account.provider !== "google" ||
+      typeof raw.is_locked !== "boolean" ||
+      typeof raw.name !== "string" ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.name.trim())
+    )
+      throw new InvalidMailbox(
+        "Google mailbox identity could not be verified.",
+      );
+
+    // A single-product response may omit the map. Require an explicit mail grant
+    // before treating the aggregate status as Gmail's status in that case.
+    const grants =
+      typeof raw.oauth_scope === "string"
+        ? raw.oauth_scope.split(/[,\s]+/)
+        : [];
+    const readable = grants.some((scope) =>
+      [
+        readScope,
+        "https://www.googleapis.com/auth/gmail.modify",
+        "https://mail.google.com/",
+      ].includes(scope),
+    );
+    const gmail =
+      record(raw.metadata) &&
+      raw.metadata.products_connection_status === undefined &&
+      readable
+        ? account.status
+        : account.products.gmail;
+    const status =
+      raw.is_locked || account.status === "paused"
+        ? "paused"
+        : gmail === "disconnected"
+          ? "reauth_required"
+          : gmail === "errored"
+            ? "unavailable"
+            : gmail === "running" && (raw.oauth_scope === undefined || readable)
+              ? "active"
+              : "ineligible";
+    return { mailbox: raw.name.trim().toLowerCase(), status };
+  }
+
   return {
+    gmailAccount,
+    async hostedLink(
+      state: string,
+      expires: Date,
+      accountId?: string,
+      signal?: AbortSignal,
+    ) {
+      const redirect =
+        callbackOrigin(env.UNIPILE_CALLBACK_ORIGIN) +
+        "/api/webhooks/unipile/return";
+      callbackOrigin(env.BREVRA_FRONTEND_ORIGIN, true);
+      const result = await requestJson(new URL(base + "/auth/link"), signal, {
+        expires_on: expires.toISOString(),
+        redirect_uri: redirect,
+        state,
+        config: { google: { oauth_scope: ["openid", "email", readScope] } },
+        ...(accountId === undefined
+          ? { providers: ["google"] }
+          : { account_id: accountPath(accountId) }),
+      });
+      if (
+        !record(result) ||
+        result.object !== "HostedAuthLink" ||
+        typeof result.link !== "string"
+      )
+        throw new UnipileError("Invalid Hosted Auth response.");
+      const url = URL.parse(result.link);
+      if (
+        !url ||
+        url.protocol !== "https:" ||
+        url.origin !== "https://auth.unipile.com" ||
+        url.username ||
+        url.password ||
+        (url.pathname === "/" && !url.search)
+      )
+        throw new UnipileError("Invalid Hosted Auth URL.");
+      return url.href;
+    },
     async getEmail(account: string, id: string) {
       if (!identifier(id)) throw Error("Invalid email ID.");
       const email = parseEmail(
-        await get(
+        await requestJson(
           new URL(
             base +
               "/" +
@@ -152,24 +266,12 @@ export function createUnipileClient(
       return email;
     },
     async gmailIdentity(id: string, signal?: AbortSignal) {
-      const raw = await get(
-        new URL(base + "/accounts/" + accountPath(id)),
-        signal,
-      );
-      const account = parseAccount(raw);
-      if (
-        !record(raw) ||
-        account.id !== id ||
-        account.provider !== "google" ||
-        raw.is_locked !== false ||
-        account.products.gmail !== "running" ||
-        typeof raw.name !== "string" ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.name.trim())
-      )
+      const { mailbox, status } = await gmailAccount(id, signal);
+      if (status !== "active")
         throw new UnipileError(
           "Configured Google mailbox is unavailable or its identity could not be verified.",
         );
-      return raw.name.trim().toLowerCase();
+      return mailbox;
     },
     async listEmails(
       id: string,
@@ -179,11 +281,14 @@ export function createUnipileClient(
       signal?: AbortSignal,
     ) {
       const url = new URL(base + "/" + accountPath(id) + "/emails");
-      url.searchParams.set("limit", String(limit));
-      url.searchParams.set("exclude_folder", excludedFolders.join(","));
+      // Unipile's cursor already carries the page size and folder filter.
       if (cursor) url.searchParams.set("cursor", cursor);
-      else if (offset > 0) url.searchParams.set("offset", String(offset));
-      const page = await get(url, signal);
+      else {
+        url.searchParams.set("limit", String(limit));
+        url.searchParams.set("exclude_folder", excludedFolders.join(","));
+        if (offset > 0) url.searchParams.set("offset", String(offset));
+      }
+      const page = await requestJson(url, signal);
       if (
         !record(page) ||
         !Array.isArray(page.data) ||
@@ -199,7 +304,7 @@ export function createUnipileClient(
     async getThread(id: string, thread: string, signal?: AbortSignal) {
       if (!identifier(thread))
         throw new UnipileError("Invalid thread identifier.");
-      const raw = await get(
+      const raw = await requestJson(
         new URL(
           base +
             "/" +
@@ -229,7 +334,7 @@ export function createUnipileClient(
           const url = new URL(base + "/accounts/");
           url.searchParams.set("limit", String(limit));
           url.searchParams.set("offset", String(offset));
-          const page = await get(url, combined);
+          const page = await requestJson(url, combined);
           if (
             !record(page) ||
             page.object !== "Accounts" ||
