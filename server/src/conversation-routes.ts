@@ -27,6 +27,7 @@ export function conversationRoutes(
   workspaces: ReturnType<typeof workspaceStore>,
   conversations: ReturnType<typeof conversationStore>,
   messages: ReturnType<typeof messageStore>,
+  ai: express.RequestHandler[],
 ) {
   const router = express.Router({ mergeParams: true });
   router.use<{ workspaceId: string }>((req, res, next) => {
@@ -80,6 +81,7 @@ export function conversationRoutes(
   router.get("/:conversationId", (_req, res) => {
     res.json(res.locals.conversation);
   });
+  router.post("/:conversationId/ai/generate", ...ai);
   const parsePatch = express.json({ limit: "4kb" });
   router.patch<{ workspaceId: string; conversationId: string }>(
     "/:conversationId",

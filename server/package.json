@@ -9,7 +9,7 @@
     "start": "node --env-file-if-exists=.env dist/index.js",
     "db:check": "npm run build && node dist/check-db.js",
     "unipile:check": "npm run build && node --env-file-if-exists=.env dist/check-unipile.js",
-    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/integrations/unipile/client.test.js dist/integrations/unipile/linkedin.test.js dist/gmail-sync.test.js dist/gmail-webhook.test.js",
+    "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/ai/replies.test.js dist/integrations/unipile/client.test.js dist/integrations/unipile/linkedin.test.js dist/gmail-sync.test.js dist/gmail-webhook.test.js",
     "gmail:sync": "npm run build && node --env-file-if-exists=.env dist/gmail-sync.js",
     "gmail:worker": "npm run build && node --env-file-if-exists=.env dist/gmail-worker.js",
     "test:gmail-queue": "npm run build && node --test dist/gmail-queue.test.js",
@@ -22,6 +22,7 @@
   "dependencies": {
     "@supabase/supabase-js": "2.120.0",
     "express": "^5.3.0",
+    "openai": "^7.74.0",
     "pg": "8.23.1"
   },
   "devDependencies": {

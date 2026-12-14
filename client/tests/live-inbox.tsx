@@ -1,4 +1,5 @@
 import React, { act } from "react";
+import "../src/index.css";
 import { createRoot } from "react-dom/client";
 import { WorkspaceInbox } from "../src/features/live/WorkspaceInbox";
 import { inboxApi } from "../src/features/live/api";
@@ -7,6 +8,7 @@ import { ConnectedAccounts } from "../src/features/live/ConnectedAccounts";
 async function run() {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
+  container.style.height = "100dvh";
   document.body.append(container);
   const root = createRoot(container);
   let rows: { id: string; name: string }[] = [];
@@ -24,6 +26,10 @@ async function run() {
   let action = "";
   let recovery = false;
   let added = false;
+  let aiStatus = 200;
+  let aiSignal: AbortSignal | undefined;
+  let finishAi: (() => void) | undefined;
+  const requests: string[] = [];
   const summary = (id: string) => ({
     id,
     contactDisplayName: null,
@@ -122,6 +128,25 @@ async function run() {
       );
     }
     const id = decodeURIComponent(path.split("/")[5]);
+    if (path.endsWith("/ai/generate")) {
+      check(init?.method === "POST", "AI method");
+      requests.push(String(init.body));
+      aiSignal = init.signal ?? undefined;
+      const number = requests.length;
+      await new Promise<void>((resolve) => {
+        finishAi = resolve;
+      });
+      return reply(
+        {
+          ...JSON.parse(String(init.body)),
+          conversationId: id,
+          basedOnMessageId: "basis",
+          generatedAt: "2026-01-02T10:00:00Z",
+          text: "<em>Forslag " + number + "</em>",
+        },
+        aiStatus,
+      );
+    }
     if (init?.method === "PATCH") {
       check(
         path === "/api/workspaces/a/conversations/Samtale%200",
@@ -223,6 +248,90 @@ async function run() {
     Array.from(
       container.querySelectorAll<HTMLButtonElement>("fieldset button"),
     ).find((button) => button.textContent?.startsWith(label))!;
+  const mobile = location.pathname === "/mobile";
+  const assistant = () =>
+    container.querySelector<HTMLElement>('aside[aria-label="AI-assistent"]')!;
+  const visible = (el: HTMLElement) => el.getClientRects().length > 0;
+  check(mobile === innerWidth < 768, "Viewport " + innerWidth);
+  check(visible(assistant()) === !mobile, "Responsive assistant");
+  await click("Samtale 0");
+  if (mobile) await click("Åbn AI-assistent");
+  check(
+    visible(assistant()) && text().includes("OpenAI"),
+    "Accessible disclosure",
+  );
+  await click("Tilpas svar");
+  await click("Venlig");
+  await click("Kort");
+  check(!requests.length, "Generation requires explicit action");
+  const generate =
+    assistant().querySelector<HTMLButtonElement>("button.bg-primary")!;
+  generate.scrollIntoView();
+  const rect = generate.getBoundingClientRect();
+  check(
+    rect.width > 0 &&
+      rect.left >= 0 &&
+      rect.right <= innerWidth &&
+      rect.bottom <= innerHeight,
+    "Generation control in viewport",
+  );
+  await click("Generer svar");
+  await act(async () => generate.click());
+  check(
+    requests.length === 1 &&
+      requests[0] === '{"tone":"friendly","length":"short"}' &&
+      calls.at(-1) ===
+        "/api/workspaces/a/conversations/Samtale%200/ai/generate" &&
+      generate.disabled &&
+      text().includes("Genererer svar") &&
+      control("Venlig").matches(":disabled"),
+    "Loading and duplicate protection",
+  );
+  await act(async () => finishAi?.());
+  check(
+    text().includes("<em>Forslag 1</em>") &&
+      !assistant().querySelector("em") &&
+      text().includes("Venlig · Kort"),
+    "Plain text suggestion",
+  );
+  await click("Tilpas svar");
+  await click("Afslappet");
+  await click("Uddybende");
+  check(
+    text().includes("Ikke anvendt") && text().includes("Venlig · Kort"),
+    "Applied settings",
+  );
+  aiStatus = 503;
+  await click("Generer igen");
+  await act(async () => finishAi?.());
+  check(
+    text().includes("ikke tilgængelig i øjeblikket") &&
+      text().includes("Forslag 1"),
+    "Failed regeneration preserves suggestion",
+  );
+  aiStatus = 200;
+  await click("Prøv igen");
+  await act(async () => finishAi?.());
+  check(
+    requests[2] === '{"tone":"casual","length":"detailed"}' &&
+      text().includes("Forslag 3"),
+    "Retry with new settings",
+  );
+  await click("Generer igen");
+  if (mobile) {
+    await act(async () => assistant().querySelector("button")!.click());
+    check(!visible(assistant()), "Back to conversation");
+    await click("Tilbage til indbakken");
+  }
+  await click("Samtale 2");
+  await act(async () => finishAi?.());
+  check(
+    aiSignal?.aborted &&
+      !text().includes("<em>Forslag") &&
+      !JSON.stringify(localStorage).includes("Forslag"),
+    "Discard late reply after conversation switch",
+  );
+  await click("Samtale 0");
   check(
     control("Ulæst").ariaPressed === "true" &&
       control("Kræver svar").ariaPressed === "false",
@@ -310,11 +419,17 @@ async function run() {
   );
   await click("Luk");
   await act(async () => control("Behandlet").click());
+  await click("Generer svar");
   await act(async () => {
     select.value = "b";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await act(async () => finishUpdate?.());
+  await act(async () => finishAi?.());
+  check(
+    aiSignal?.aborted && !text().includes("<em>Forslag"),
+    "Discard old workspace reply",
+  );
   check(
     updateSignal?.aborted && !container.querySelector("fieldset"),
     "Old workspace update discarded",
@@ -335,6 +450,13 @@ async function run() {
   fail = false;
   await click("Prøv igen");
   check(text().includes("Uddrag"), "Retry");
+  await click("Generer svar");
+  await render("replacement");
+  await act(async () => finishAi?.());
+  check(
+    aiSignal?.aborted && !text().includes("<em>Forslag"),
+    "Discard prior session reply",
+  );
   let navigated = "";
   const accountPanel = async (id: string) => {
     await act(async () =>

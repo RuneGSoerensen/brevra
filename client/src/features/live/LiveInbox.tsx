@@ -20,6 +20,7 @@ import {
   type Summary,
 } from "./api";
 import { usePages } from "./usePages";
+import { LiveAssistant } from "./LiveAssistant";
 
 type Context = { workspace: string; api: InboxApi; revision: number };
 const action =
@@ -73,7 +74,9 @@ function Thread({
   saving,
   error,
   save,
+  showAssistant,
 }: Context & {
+  showAssistant: () => void;
   summary: Summary;
   saving: boolean;
   error?: string;
@@ -166,6 +169,13 @@ function Thread({
         <PageControls page={history} label="beskeder" />
       </div>
       <footer className="border-t border-line p-4 text-sm text-muted">
+        <button
+          type="button"
+          className="mb-2 block min-h-11 w-full rounded-xl bg-primary font-semibold text-white xl:hidden"
+          onClick={showAssistant}
+        >
+          Åbn AI-assistent
+        </button>
         Afsendelse er ikke tilgængelig.
       </footer>
     </>
@@ -377,26 +387,21 @@ function InboxView({
             summary={selected}
             saving={saving}
             save={save}
+            showAssistant={() => setView("assistant")}
             error={failure?.id === selected.id ? failure.message : undefined}
           />
         ) : (
           <p className="p-5">Vælg en samtale.</p>
         )}
       </section>
-      <aside
-        className={`${view === "assistant" ? "block" : "hidden"} border-l border-line bg-panel p-5 xl:block`}
-      >
-        <h2 className="text-lg font-semibold">AI-assistent</h2>
-        <p className="mt-3 text-sm text-muted">
-          AI-udkast er endnu ikke tilgængelige for disse samtaler.
-        </p>
-        <button
-          className={action + " xl:hidden"}
-          onClick={() => setView(selected ? "conversation" : "inbox")}
-        >
-          Tilbage
-        </button>
-      </aside>
+      <LiveAssistant
+        key={workspace + ":" + selected?.id}
+        api={api}
+        workspace={workspace}
+        conversation={selected}
+        active={view === "assistant"}
+        onBack={() => setView(selected ? "conversation" : "inbox")}
+      />
     </main>
   );
 }
