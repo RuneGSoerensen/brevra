@@ -55,6 +55,15 @@ export function conversationRoutes(
   });
 
   router.get<{ workspaceId: string }>("/", async (req, res) => {
+    const channel = req.query.channel;
+    if (
+      channel !== undefined &&
+      channel !== "email" &&
+      channel !== "linkedin"
+    ) {
+      res.status(400).json({ error: "Invalid channel" });
+      return;
+    }
     const page = pagination(req.query);
     if (!page) {
       res.status(400).json({ error: "Invalid pagination" });
@@ -66,7 +75,7 @@ export function conversationRoutes(
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
-    res.json(await conversations.list(workspaceId, ownerId, page));
+    res.json(await conversations.list(workspaceId, ownerId, page, channel));
   });
   router.get("/:conversationId", (_req, res) => {
     res.json(res.locals.conversation);

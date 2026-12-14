@@ -28,7 +28,7 @@ async function run() {
     id,
     contactDisplayName: null,
     subject: id,
-    channel: "email",
+    channel: id === "Privat" ? "linkedin" : "email",
     status: "open",
     isPriority: true,
     isUnread: true,
@@ -58,7 +58,10 @@ async function run() {
         );
       }
       if (path.endsWith("/connections/session"))
-        return reply({ status: connection });
+        return reply({
+          status: connection,
+          provider: action.includes("/linkedin/") ? "linkedin" : "google",
+        });
       if (path.endsWith("/recoveries"))
         return reply(
           recovery && !added
@@ -91,6 +94,13 @@ async function run() {
           status: "reauth_required",
           sync: "ready",
         },
+        {
+          id: "li",
+          displayName: "Ida Test",
+          provider: "linkedin",
+          status: "active",
+          sync: "ready",
+        },
       ]);
     }
     if (path === "/api/workspaces") {
@@ -103,6 +113,8 @@ async function run() {
     }
     if (path.includes("/b/conversations?")) return reply([]);
     if (path.includes("/conversations?")) {
+      if (path.includes("channel=linkedin")) return reply([summary("Privat")]);
+      if (path.includes("channel=email")) return reply([summary("Mail")]);
       return reply(
         path.endsWith("offset=0")
           ? Array.from({ length: 25 }, (_, i) => summary("Samtale " + i))
@@ -255,6 +267,28 @@ async function run() {
   );
   await act(async () => delayed?.());
   check(!text().includes("Historik Samtale 1"), "Stale response");
+  const linkedInFilter = Array.from(
+    container.querySelectorAll<HTMLButtonElement>("aside nav button"),
+  ).find((button) => button.textContent?.trim() === "LinkedIn");
+  check(linkedInFilter, "Missing LinkedIn channel");
+  await act(async () => linkedInFilter!.click());
+  check(
+    calls.includes(
+      "/api/workspaces/a/conversations?limit=25&offset=0&channel=linkedin",
+    ) &&
+      text().includes("Historik Privat") &&
+      text().includes("Direkte besked") &&
+      !text().includes("Sidste samtale"),
+    "LinkedIn filter starts from page one and switches the thread",
+  );
+  const mobileChannel = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Kanal"] button:nth-child(2)',
+  );
+  await act(async () => mobileChannel!.click());
+  check(
+    text().includes("Historik Mail") && !text().includes("Historik Privat"),
+    "Mobile email filter",
+  );
   rows.push({ id: "b", name: "Andet" });
   localStorage.setItem("brevra.workspace.second", "b");
   await render("second");
@@ -320,6 +354,22 @@ async function run() {
     await click("Forbundne konti");
   };
   await accountPanel("connect");
+  check(text().includes("LinkedIn · Ida Test"), "LinkedIn account label");
+  await click("Forbind LinkedIn");
+  check(
+    action === "/api/workspaces/a/accounts/linkedin/connect",
+    "Classic Hosted Auth",
+  );
+  connection = "connected";
+  history.replaceState(null, "", "/#linkedin=pending");
+  await render("fourth");
+  check(
+    container.querySelector("dialog")?.open &&
+      text().includes("LinkedIn-kontoen er forbundet"),
+    "LinkedIn return",
+  );
+  connection = "pending";
+  await accountPanel("gmail");
   await click("Forbind Gmail");
   check(
     action === "/api/workspaces/a/accounts/connect" &&

@@ -58,6 +58,17 @@ export function accountRoutes(
     if (!row) res.sendStatus(404);
     else res.json(row);
   });
+  router.post<Params>("/linkedin/connect", async (req, res) => {
+    const result = await accounts.start(
+      req.params.workspaceId,
+      req.authUser!.id,
+      undefined,
+      undefined,
+      "linkedin",
+    );
+    if (result.error) res.sendStatus(result.error);
+    else res.status(201).json(result);
+  });
   router.post<Params>(["/connect", "/:id/reconnect"], async (req, res) => {
     const result = await accounts.start(
       req.params.workspaceId,

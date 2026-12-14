@@ -172,12 +172,38 @@ function Thread({
   );
 }
 
-export function LiveInbox({ workspace, api, revision }: Context) {
+export function LiveInbox(props: Context) {
+  const [scope, setScope] = useState<InboxScope>("inbox");
+  const channel = scope === "email" || scope === "linkedin" ? scope : undefined;
+  // Each channel has independent pagination and pending requests.
+  return (
+    <InboxView
+      key={channel ?? "all"}
+      {...props}
+      channel={channel}
+      scope={scope}
+      setScope={setScope}
+    />
+  );
+}
+
+function InboxView({
+  workspace,
+  api,
+  revision,
+  channel,
+  scope,
+  setScope,
+}: Context & {
+  channel?: Summary["channel"];
+  scope: InboxScope;
+  setScope: (scope: InboxScope) => void;
+}) {
   const list = usePages(
     useCallback(
       (offset: number, signal: AbortSignal) =>
-        api.conversations(workspace, offset, signal),
-      [api, workspace],
+        api.conversations(workspace, offset, signal, channel),
+      [api, workspace, channel],
     ),
     true,
     revision,
@@ -185,7 +211,6 @@ export function LiveInbox({ workspace, api, revision }: Context) {
   const [chosen, choose] = useState<string>();
   const [view, setView] = useState<WorkspaceView>("inbox");
   const [query, search] = useState("");
-  const [scope, setScope] = useState<InboxScope>("inbox");
   const [filter, setFilter] = useState<InboxFilter>("all");
   const selected = list.rows.find((row) => row.id === chosen) ?? list.rows[0];
   const pending = useRef<AbortController | null>(null);
@@ -227,8 +252,6 @@ export function LiveInbox({ workspace, api, revision }: Context) {
       return false;
     if (filter === "priority" && !row.isPriority) return false;
     if (scope === "processed" && row.status !== "resolved") return false;
-    if ((scope === "email" || scope === "linkedin") && scope !== row.channel)
-      return false;
     const { name, subject, preview } = displaySummary(row);
     return [name, subject, preview, channelLabels[row.channel]]
       .join(" ")
@@ -255,6 +278,26 @@ export function LiveInbox({ workspace, api, revision }: Context) {
         <MobileInboxHeader />
         <header className="border-b border-line p-4">
           <h1 className="text-2xl font-semibold">Smart indbakke</h1>
+          <div
+            role="group"
+            aria-label="Kanal"
+            className="mt-2 flex gap-1 xl:hidden"
+          >
+            {(["inbox", "email", "linkedin"] as const).map((id) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={scope === id}
+                onClick={() => {
+                  setScope(id);
+                  setFilter("all");
+                }}
+                className="min-h-10 rounded-lg px-2 text-sm aria-pressed:bg-mint-soft aria-pressed:font-semibold"
+              >
+                {id === "inbox" ? "Alle kanaler" : channelLabels[id]}
+              </button>
+            ))}
+          </div>
           <input
             aria-label="Søg i indlæste samtaler"
             placeholder="Søg i indlæste samtaler"
@@ -307,7 +350,9 @@ export function LiveInbox({ workspace, api, revision }: Context) {
             <p>
               {list.rows.length
                 ? "Ingen match blandt indlæste samtaler."
-                : "Ingen samtaler i arbejdsområdet endnu."}
+                : channel
+                  ? "Ingen samtaler på denne kanal endnu."
+                  : "Ingen samtaler i arbejdsområdet endnu."}
             </p>
           )}
           <PageControls page={list} label="samtaler" />

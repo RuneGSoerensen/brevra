@@ -12,6 +12,7 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
     BREVRA_FRONTEND_ORIGIN: "http://localhost:5173",
   };
   const ids = new Set<string>();
+  const deliveries: unknown[] = [];
   const links: unknown[] = [];
   let database: "ready" | "down" | "unassociated" = "ready";
   app.use(
@@ -20,6 +21,7 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
         if (database === "down") throw Error();
         if (database === "unassociated") return false;
         ids.add(event.id);
+        deliveries.push(event);
         return true;
       },
       env,
@@ -104,6 +106,7 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
       );
       assert.equal(await send(content), 204);
       assert.deepEqual(links.pop(), {
+        provider: "google",
         id: event.id,
         account: event.account_id,
         type: kind,
@@ -127,6 +130,54 @@ test("signed webhook receipt, replay, account checks and failure responses", asy
       403,
     );
     assert.equal(ids.size, 0);
+    const linkedin = {
+      ...event,
+      type: "message.new",
+      account_provider: "linkedin",
+      payload: {
+        object: "Message",
+        id: "msg/",
+        chat_id: "chat=",
+        provider: "linkedin",
+        text: "private",
+      },
+    };
+    const content = JSON.stringify(linkedin);
+    assert.equal(await send(content, sign(body)), 401);
+    assert.equal(
+      await send(
+        JSON.stringify({ ...linkedin, payload: { message: linkedin.payload } }),
+      ),
+      400,
+    );
+    assert.equal(await send(content), 204);
+    assert.deepEqual(deliveries.pop(), {
+      id: event.id,
+      account: event.account_id,
+      chat: "chat=",
+      message: "msg/",
+    });
+    const linked = {
+      ...linkedin,
+      type: "account.add",
+      payload: {
+        state: "x".repeat(43),
+        account: { id: event.account_id, provider: "linkedin" },
+      },
+    };
+    assert.equal(await send(JSON.stringify(linked)), 204);
+    assert.deepEqual(links.pop(), {
+      provider: "linkedin",
+      id: event.id,
+      account: event.account_id,
+      type: "new",
+      state: linked.payload.state,
+    });
+    assert.equal(
+      await send(JSON.stringify({ ...linked, account_provider: "google" })),
+      400,
+    );
+    ids.clear();
     assert.equal(await send(body), 204);
     assert.equal(await send(body), 204);
     assert.equal(ids.size, 1);

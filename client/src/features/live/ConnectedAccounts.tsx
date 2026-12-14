@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  ConnectionRequest,
   ConnectionStatus,
-  GmailAccount,
+  ConnectedAccount,
   GmailRecovery,
   InboxApi,
 } from "./api";
@@ -19,11 +20,10 @@ const syncLabels = {
   failed: "Synkronisering mislykkedes",
 };
 const messages = {
-  pending: "Forbinder… Vi venter på bekræftelse fra Gmail.",
+  pending: "Forbinder… Vi venter på bekræftelse.",
   verifying: "Forbinder… Vi bekræfter kontoen.",
-  connected: "Gmail-kontoen er forbundet.",
   expired: "Linket er udløbet. Prøv igen.",
-  failed: "Vi kunne ikke bekræfte Gmail-kontoen. Prøv igen.",
+  failed: "Vi kunne ikke bekræfte kontoen. Prøv igen.",
   duplicate:
     "Denne konto er allerede tilknyttet hos Unipile. Se nedenfor, om du kan færdiggøre forbindelsen.",
   cancelled: "Forbindelsen blev afbrudt. Prøv igen.",
@@ -46,14 +46,18 @@ export function ConnectedAccounts({
   onImported: () => void;
   navigate?: (url: string) => void;
 }) {
-  const key = "brevra.gmail." + userId + "." + workspace;
+  const key = "brevra.connection." + userId + "." + workspace;
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<AbortController | null>(null);
   const [returned] = useState(
-    () => /^#gmail=(pending|duplicate|cancelled)$/.exec(location.hash)?.[1],
+    () =>
+      /^#(?:gmail|linkedin)=(pending|duplicate|cancelled)$/.exec(
+        location.hash,
+      )?.[1],
   );
   const [request, reload] = useState(returned ? 1 : 0);
-  const [rows, setRows] = useState<GmailAccount[]>();
+  const [rows, setRows] = useState<ConnectedAccount[]>();
+  const [provider, setProvider] = useState<ConnectedAccount["provider"]>();
   const [recoveries, setRecoveries] = useState<GmailRecovery[]>([]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -77,7 +81,7 @@ export function ConnectedAccounts({
       );
       dialog.current?.showModal();
       try {
-        sessionStorage.removeItem("brevra.gmail.workspace." + userId);
+        sessionStorage.removeItem("brevra.connection.workspace." + userId);
         if (returned !== "pending") sessionStorage.removeItem(key);
       } catch {
         // The list remains available even if tab storage is blocked.
@@ -103,12 +107,14 @@ export function ConnectedAccounts({
         } catch {
           // No locally tracked authorization.
         }
-        const status = id
-          ? (await api.connection(workspace, id, signal)).status
+        const connection = id
+          ? await api.connection(workspace, id, signal)
           : undefined;
+        const status = connection?.status;
         if (signal.aborted) return;
         const waiting = status === "pending" || status === "verifying";
         if (status) {
+          setProvider(connection.provider);
           setOutcome(status);
           if (!waiting) sessionStorage.removeItem(key);
         }
@@ -160,7 +166,7 @@ export function ConnectedAccounts({
     };
   }, [api, workspace, key, request, onImported]);
 
-  async function connect(account?: string, retry = false) {
+  async function connect(target: ConnectionRequest) {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
@@ -168,12 +174,7 @@ export function ConnectedAccounts({
     setFailure("");
     setOutcome(undefined);
     try {
-      const result = await api.connect(
-        workspace,
-        controller.signal,
-        account,
-        retry,
-      );
+      const result = await api.connect(workspace, controller.signal, target);
       if (controller.signal.aborted) return;
       const url = URL.parse(result.url);
       if (
@@ -186,9 +187,12 @@ export function ConnectedAccounts({
         throw Error("Ugyldigt loginlink.");
       try {
         sessionStorage.setItem(key, result.connectionId);
-        sessionStorage.setItem("brevra.gmail.workspace." + userId, workspace);
+        sessionStorage.setItem(
+          "brevra.connection.workspace." + userId,
+          workspace,
+        );
       } catch {
-        throw Error("Tillad lagring i browseren for at forbinde Gmail.");
+        throw Error("Tillad lagring i browseren for at forbinde kontoen.");
       }
       navigate(url.href);
     } catch (error) {
@@ -231,8 +235,14 @@ export function ConnectedAccounts({
         </header>
         <div className="grid gap-4 p-5">
           <div aria-live="polite" className="grid gap-3">
+            {busy && <p>Forbinder…</p>}
             {outcome && (
-              <p className="rounded-lg bg-panel p-3">{messages[outcome]}</p>
+              <p className="rounded-lg bg-panel p-3">
+                {outcome === "connected"
+                  ? (provider === "linkedin" ? "LinkedIn" : "Gmail") +
+                    "-kontoen er forbundet."
+                  : messages[outcome]}
+              </p>
             )}
             {failure && (
               <div role="alert">
@@ -255,7 +265,8 @@ export function ConnectedAccounts({
                 className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
               >
                 <h3 className="max-w-full font-semibold wrap-anywhere">
-                  Gmail · {row.displayName}
+                  {row.provider === "linkedin" ? "LinkedIn" : "Gmail"} ·{" "}
+                  {row.displayName}
                 </h3>
                 <p
                   className={
@@ -269,7 +280,7 @@ export function ConnectedAccounts({
                   <button
                     disabled={busy}
                     className={secondary}
-                    onClick={() => void connect(row.id)}
+                    onClick={() => void connect({ reconnect: row.id })}
                   >
                     Genopret forbindelse
                   </button>
@@ -291,7 +302,7 @@ export function ConnectedAccounts({
                 <button
                   disabled={busy}
                   className={secondary}
-                  onClick={() => void connect(option.id, true)}
+                  onClick={() => void connect({ retry: option.id })}
                 >
                   Færdiggør forbindelse
                 </button>
@@ -304,10 +315,21 @@ export function ConnectedAccounts({
           </p>
           <button
             disabled={busy}
-            onClick={() => void connect()}
+            onClick={() => void connect({ provider: "google" })}
             className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
           >
-            {busy ? "Forbinder…" : "Forbind Gmail"}
+            Forbind Gmail
+          </button>
+          <p className="text-muted">
+            Brevra henter tekst fra op til 20 af dine seneste private
+            en-til-en-samtaler på LinkedIn Classic. Du logger ind hos Unipile.
+          </p>
+          <button
+            disabled={busy}
+            onClick={() => void connect({ provider: "linkedin" })}
+            className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
+          >
+            Forbind LinkedIn
           </button>
         </div>
       </dialog>

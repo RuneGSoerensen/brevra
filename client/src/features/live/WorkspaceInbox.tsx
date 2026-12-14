@@ -27,9 +27,9 @@ export function WorkspaceInbox({
   const imported = useCallback(() => setRevision((value) => value + 1), []);
   const [preferred, setPreferred] = useState(() => {
     try {
-      if (location.hash.startsWith("#gmail=")) {
+      if (/^#(gmail|linkedin)=/.test(location.hash)) {
         const returning = sessionStorage.getItem(
-          "brevra.gmail.workspace." + userId,
+          "brevra.connection.workspace." + userId,
         );
         if (returning) return returning;
       }

@@ -1,9 +1,12 @@
 ﻿import { setTimeout as delay } from "node:timers/promises";
 import { getDatabasePool } from "./db.js";
 import {
+  type AccountProvider,
+  channelFor,
   createUnipileClient,
   InvalidMailbox,
 } from "./integrations/unipile/client.js";
+import { InvalidLinkedInIdentity } from "./integrations/unipile/linkedin.js";
 import { collectHistory, mapThread } from "./gmail-history.js";
 import { inspectTarget, persistThread } from "./gmail-store.js";
 import type { PoolClient } from "pg";
@@ -11,9 +14,15 @@ import type { PoolClient } from "pg";
 class InvalidEvent extends Error {}
 type Provider = Pick<
   ReturnType<typeof createUnipileClient>,
-  "gmailIdentity" | "gmailAccount" | "getEmail" | "listEmails" | "getThread"
+  | "gmailIdentity"
+  | "gmailAccount"
+  | "getEmail"
+  | "listEmails"
+  | "getThread"
+  | "linkedin"
 >;
 type Job = {
+  provider: AccountProvider;
   event_id: string;
   external_account_id: string;
   workspace_id: string;
@@ -27,7 +36,22 @@ type Job = {
     }
   | { event_type: "refresh" | "remove"; connected_account_id: string }
   | { event_type: "email.new"; connected_account_id: string; email_id: string }
+  | {
+      event_type: "message.new";
+      connected_account_id: string;
+      chat_id: string;
+      message_id: string;
+    }
 );
+
+async function accountInfo(provider: Provider, job: Job) {
+  if (job.provider === "linkedin")
+    return provider.linkedin.identity(job.external_account_id);
+  const { mailbox, status } = await provider.gmailAccount(
+    job.external_account_id,
+  );
+  return { displayName: mailbox, status };
+}
 
 async function complete(
   db: PoolClient,
@@ -39,17 +63,17 @@ async function complete(
     external_account_id: external,
     connection_id: id,
   } = job;
-  const { mailbox, status } = await provider.gmailAccount(external);
+  const { displayName, status } = await accountInfo(provider, job);
   if (status === "ineligible") throw new InvalidEvent();
-  if (status !== "active") throw Error("Gmail unavailable.");
+  if (status !== "active") throw Error("Account unavailable.");
   const {
     rows: [session],
   } = await db.query(
     `SELECT c.kind,c.account_id FROM public.gmail_connections c
      JOIN public.workspaces w ON w.id=c.workspace_id AND w.owner_user_id=c.user_id
-     WHERE c.id=$1 AND c.workspace_id=$2 AND c.status='verifying'
+     WHERE c.id=$1 AND c.workspace_id=$2 AND c.provider=$3 AND c.status='verifying'
      FOR UPDATE OF c FOR SHARE OF w`,
-    [id, workspace],
+    [id, workspace, job.provider],
   );
   if (!session) throw new InvalidEvent();
   const result =
@@ -57,15 +81,28 @@ async function complete(
       ? await db.query(
           `INSERT INTO public.connected_accounts
           (workspace_id,channel,provider,external_account_id,display_name,status)
-         VALUES ($1,'email','google',$2,$3,'active')
+         VALUES ($1,$5,$4,$2,$3,'active')
          ON CONFLICT (provider,external_account_id) DO NOTHING RETURNING id`,
-          [workspace, external, mailbox],
+          [
+            workspace,
+            external,
+            displayName,
+            job.provider,
+            channelFor[job.provider],
+          ],
         )
       : await db.query(
           `UPDATE public.connected_accounts SET status='active',display_name=$3
          WHERE workspace_id=$1 AND external_account_id=$2 AND id=$4
-         AND provider='google' AND channel='email' AND status<>'disconnected' RETURNING id`,
-          [workspace, external, mailbox, session.account_id],
+         AND provider=$5 AND channel=$6 AND status<>'disconnected' RETURNING id`,
+          [
+            workspace,
+            external,
+            displayName,
+            session.account_id,
+            job.provider,
+            channelFor[job.provider],
+          ],
         );
   if (!result.rowCount) throw new InvalidEvent();
   const account = result.rows[0].id;
@@ -75,9 +112,9 @@ async function complete(
   );
   await db.query(
     `INSERT INTO public.gmail_webhook_events
-       (event_id,event_type,external_account_id,workspace_id,connected_account_id,connection_id)
-     VALUES ($1,'initial',$2,$3,$4,$5)`,
-    ["initial:" + id, external, workspace, account, id],
+       (event_id,event_type,external_account_id,workspace_id,connected_account_id,connection_id,provider)
+     VALUES ($1,'initial',$2,$3,$4,$5,$6)`,
+    ["initial:" + id, external, workspace, account, id, job.provider],
   );
 }
 
@@ -96,23 +133,42 @@ async function processDelivery(
     rows: [target],
   } = await db.query(
     `SELECT status,display_name FROM public.connected_accounts WHERE id=$1 AND workspace_id=$2
-     AND external_account_id=$3 AND provider='google' AND channel='email'
-     ${job.event_type === "email.new" ? "" : "FOR UPDATE"}`,
-    [account, workspace, external],
+     AND external_account_id=$3 AND provider=$4 AND channel=$5
+     ${job.event_type === "refresh" || job.event_type === "remove" ? "FOR UPDATE" : ""}`,
+    [account, workspace, external, job.provider, channelFor[job.provider]],
   );
   if (!target || target.status === "disconnected") throw new InvalidEvent();
-  if (job.event_type !== "email.new") {
+  if (job.event_type !== "email.new" && job.event_type !== "message.new") {
     const status =
       job.event_type === "remove"
         ? "disconnected"
-        : (await provider.gmailAccount(external)).status;
+        : (await accountInfo(provider, job)).status;
     await db.query(
       "UPDATE public.connected_accounts SET status=$2 WHERE id=$1",
       [account, status === "ineligible" ? "reauth_required" : status],
     );
     return;
   }
-  if (target.status !== "active") throw Error("Gmail unavailable.");
+  if (target.status !== "active") throw Error("Account unavailable.");
+  if (job.event_type === "message.new") {
+    const thread = await provider.linkedin.delivery(
+      external,
+      job.chat_id,
+      job.message_id,
+    );
+    if (thread)
+      await persistThread(
+        db,
+        workspace,
+        external,
+        thread,
+        true,
+        new Set(),
+        account,
+        true,
+      );
+    return;
+  }
   const mailbox = await provider.gmailIdentity(external);
   const email = await provider.getEmail(external, job.email_id);
   await persistThread(
@@ -154,10 +210,20 @@ async function importHistory(
   await db.query("COMMIT");
   let success = false;
   try {
-    if ((await inspectTarget(db, workspace, external)) !== account)
+    if (
+      (await inspectTarget(db, workspace, external, false, job.provider)) !==
+      account
+    )
       throw new InvalidEvent();
-    const mailbox = await provider.gmailIdentity(external);
-    const batch = await collectHistory(provider, external, mailbox, 20);
+    const batch =
+      job.provider === "linkedin"
+        ? await provider.linkedin.history(external)
+        : await collectHistory(
+            provider,
+            external,
+            await provider.gmailIdentity(external),
+            20,
+          );
     success = batch.failed === 0;
     for (const thread of batch.threads) {
       try {
@@ -219,6 +285,7 @@ export async function processNext(
       await db.query("ROLLBACK TO SAVEPOINT work");
       const permanent =
         error instanceof InvalidEvent ||
+        error instanceof InvalidLinkedInIdentity ||
         error instanceof InvalidMailbox ||
         (error instanceof Error &&
           /^(Invalid email response\.|Email identity mismatch\.|Reserved thread identifier\.)$/.test(
