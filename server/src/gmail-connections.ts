@@ -1,7 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { getDatabasePool } from "./db.js";
-import { createUnipileClient } from "./integrations/unipile/client.js";
+import {
+  channelFor,
+  createUnipileClient,
+  type AccountProvider,
+} from "./integrations/unipile/client.js";
 
 const digest = (state: string) => createHash("sha256").update(state).digest();
 
@@ -18,6 +22,7 @@ const recoverable = `
   JOIN public.workspaces w ON w.id=c.workspace_id AND w.owner_user_id=c.user_id
   JOIN public.gmail_webhook_events j ON j.connection_id=c.id AND j.workspace_id=c.workspace_id
   WHERE c.workspace_id=$1 AND c.user_id=$2 AND c.kind='new' AND c.status='failed'
+    AND c.provider='google' AND j.provider='google'
     AND j.event_type='verify' AND j.status='failed' AND j.error_class='invalid_event'
     AND NOT EXISTS (SELECT 1 FROM public.connected_accounts a
                     WHERE a.provider='google' AND a.external_account_id=j.external_account_id)
@@ -40,7 +45,8 @@ export function gmailConnections(
            WHERE connected_account_id=a.id AND event_type='initial'
            ORDER BY received_at DESC LIMIT 1
          ) j ON true
-         WHERE w.id=$1 AND w.owner_user_id=$2 AND a.provider='google' AND a.channel='email'
+         WHERE w.id=$1 AND w.owner_user_id=$2
+           AND (a.provider,a.channel) IN (('google','email'),('linkedin','linkedin'))
          ORDER BY a.created_at,a.id`,
         [workspace, user],
       );
@@ -49,7 +55,7 @@ export function gmailConnections(
 
     async status(workspace: string, user: string, id: string) {
       const result = await database().query(
-        `SELECT CASE WHEN c.status='pending' AND expires_at<=now() THEN 'expired'
+        `SELECT c.provider, CASE WHEN c.status='pending' AND expires_at<=now() THEN 'expired'
                       ELSE c.status END AS status
          FROM public.gmail_connections c JOIN public.workspaces w ON w.id=c.workspace_id
          WHERE c.workspace_id=$1 AND c.user_id=$2 AND w.owner_user_id=$2 AND c.id=$3`,
@@ -87,6 +93,7 @@ export function gmailConnections(
       user: string,
       account?: string,
       retry?: string,
+      selected: AccountProvider = "google",
     ) {
       const pool = database();
       const db = await pool.connect();
@@ -112,15 +119,16 @@ export function gmailConnections(
             `SELECT external_account_id FROM (${recoverable}) candidates WHERE id=$3`,
             [workspace, user, retry],
           );
-          if (!target.rowCount || account) {
+          if (!target.rowCount || account || selected !== "google") {
             await db.query("ROLLBACK");
             return { error: 404 } as const;
           }
           external = target.rows[0].external_account_id;
         } else if (account) {
           const target = await db.query(
-            `SELECT external_account_id FROM public.connected_accounts
-             WHERE workspace_id=$1 AND id=$2 AND provider='google' AND channel='email'
+            `SELECT external_account_id,provider FROM public.connected_accounts
+             WHERE workspace_id=$1 AND id=$2
+               AND (provider,channel) IN (('google','email'),('linkedin','linkedin'))
                AND status='reauth_required' FOR SHARE`,
             [workspace, account],
           );
@@ -129,10 +137,11 @@ export function gmailConnections(
             return { error: 404 } as const;
           }
           external = target.rows[0].external_account_id;
+          selected = target.rows[0].provider;
         }
         const result = await db.query(
-          `INSERT INTO public.gmail_connections(workspace_id,user_id,kind,account_id,state_hash)
-           SELECT $1,$2,$3,$4,$5 WHERE (
+          `INSERT INTO public.gmail_connections(workspace_id,user_id,kind,account_id,state_hash,provider)
+           SELECT $1,$2,$3,$4,$5,$6 WHERE (
              SELECT count(*) FROM public.gmail_connections
              WHERE user_id=$2 AND created_at>now()-interval '10 minutes'
            ) < 5 RETURNING id,expires_at`,
@@ -142,6 +151,7 @@ export function gmailConnections(
             account ? "reconnect" : "new",
             account,
             retry && external ? recoveryDigest(state, external) : digest(state),
+            selected,
           ],
         );
         await db.query("COMMIT");
@@ -158,6 +168,7 @@ export function gmailConnections(
           state,
           session.expires_at,
           external,
+          selected,
         );
         return { connectionId: session.id, url };
       } catch {
@@ -172,6 +183,7 @@ export function gmailConnections(
 }
 
 export type AccountEvent = {
+  provider?: AccountProvider;
   id: string;
   account: string;
   type: "new" | "reconnect" | "refresh" | "remove";
@@ -182,6 +194,7 @@ export async function enqueueAccount(
   event: AccountEvent,
   pool = getDatabasePool(),
 ) {
+  const provider = event.provider ?? "google";
   if (event.type === "new" || event.type === "reconnect") {
     if (!event.state || !/^[\w-]{43}$/.test(event.state)) return;
     // A valid signed delivery consumes the nonce exactly once. A queue insert
@@ -190,33 +203,35 @@ export async function enqueueAccount(
       `WITH claimed AS (
          UPDATE public.gmail_connections c SET status='verifying'
          FROM public.workspaces w WHERE w.id=c.workspace_id AND w.owner_user_id=c.user_id
-         AND c.status='pending' AND c.expires_at>clock_timestamp()
+         AND c.provider=$6 AND c.status='pending' AND c.expires_at>clock_timestamp()
          AND ((c.state_hash=$1 AND c.kind=$2)
               OR (c.state_hash=$5 AND c.kind='new' AND $2='reconnect'))
          AND (c.kind='new' OR EXISTS (
            SELECT 1 FROM public.connected_accounts a WHERE a.id=c.account_id
            AND a.workspace_id=c.workspace_id AND a.external_account_id=$3
-           AND a.provider='google' AND a.channel='email' AND a.status<>'disconnected'
-         )) RETURNING c.workspace_id,c.id
+           AND a.provider=c.provider AND a.channel=$7 AND a.status<>'disconnected'
+         )) RETURNING c.workspace_id,c.id,c.provider
        ) INSERT INTO public.gmail_webhook_events
-           (event_id,event_type,external_account_id,workspace_id,connection_id)
-         SELECT $4,'verify',$3,workspace_id,id FROM claimed`,
+           (event_id,event_type,external_account_id,workspace_id,connection_id,provider)
+         SELECT $4,'verify',$3,workspace_id,id,provider FROM claimed`,
       [
         digest(event.state),
         event.type,
         event.account,
         event.id,
         recoveryDigest(event.state, event.account),
+        provider,
+        channelFor[provider],
       ],
     );
     return;
   }
   await pool.query(
     `INSERT INTO public.gmail_webhook_events
-       (event_id,event_type,external_account_id,workspace_id,connected_account_id)
-     SELECT $1,$2,$3,workspace_id,id FROM public.connected_accounts
-     WHERE provider='google' AND channel='email' AND external_account_id=$3
+       (event_id,event_type,external_account_id,workspace_id,connected_account_id,provider)
+     SELECT $1,$2,$3,workspace_id,id,provider FROM public.connected_accounts
+     WHERE provider=$4 AND channel=$5 AND external_account_id=$3
        AND status<>'disconnected' ON CONFLICT(event_id) DO NOTHING`,
-    [event.id, event.type, event.account],
+    [event.id, event.type, event.account, provider, channelFor[provider]],
   );
 }

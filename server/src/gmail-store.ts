@@ -1,5 +1,22 @@
 ﻿import type { PoolClient } from "pg";
-import type { GmailThread } from "./gmail-history.js";
+import {
+  channelFor,
+  type AccountProvider,
+} from "./integrations/unipile/client.js";
+
+export type ImportedThread = {
+  provider: AccountProvider;
+  id: string;
+  messages: {
+    id: string;
+    contact: { id: string; name?: string; email?: string };
+    subject: string | null;
+    body: string;
+    date: string;
+    unread: boolean;
+    outgoing: boolean;
+  }[];
+};
 
 export type Session = Pick<PoolClient, "query">;
 
@@ -8,6 +25,7 @@ export async function inspectTarget(
   workspace: string,
   external: string,
   lock = false,
+  provider: AccountProvider = "google",
 ) {
   const owner = await db.query(
     "SELECT id FROM public.workspaces WHERE id=$1 AND owner_user_id IS NOT NULL",
@@ -15,12 +33,16 @@ export async function inspectTarget(
   );
   if (!owner.rowCount) throw Error("Workspace unavailable.");
   const account = await db.query(
-    "SELECT id,workspace_id,channel FROM public.connected_accounts WHERE provider='google' AND status='active' AND external_account_id=$1" +
+    "SELECT id,workspace_id,channel FROM public.connected_accounts WHERE provider=$2 AND status='active' AND external_account_id=$1" +
       (lock ? " FOR SHARE" : ""),
-    [external],
+    [external, provider],
   );
   const row = account.rows[0];
-  if (!row || row.workspace_id !== workspace || row.channel !== "email")
+  if (
+    !row ||
+    row.workspace_id !== workspace ||
+    row.channel !== channelFor[provider]
+  )
     throw Error("Account association conflict.");
   return row.id as string;
 }
@@ -40,7 +62,7 @@ export async function persistThread(
   db: Session,
   workspace: string,
   external: string,
-  thread: GmailThread,
+  thread: ImportedThread,
   apply: boolean,
   plannedContacts: Set<string>,
   expectedAccount?: string,
@@ -57,25 +79,39 @@ export async function persistThread(
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         external,
       ]);
-    const account = await inspectTarget(db, workspace, external, apply);
+    const account = await inspectTarget(
+      db,
+      workspace,
+      external,
+      apply,
+      thread.provider,
+    );
     if (expectedAccount && account !== expectedAccount)
       throw Error("Account association conflict.");
     const scope = [workspace, account];
     const conversation = await db.query(
-      `SELECT id FROM public.conversations WHERE workspace_id=$1
-      AND connected_account_id=$2 AND external_conversation_id=$3`,
+      `SELECT c.id, t.external_contact_id FROM public.conversations c
+      JOIN public.contacts t ON t.workspace_id=c.workspace_id
+        AND t.connected_account_id=c.connected_account_id AND t.id=c.contact_id
+      WHERE c.workspace_id=$1 AND c.connected_account_id=$2 AND c.external_conversation_id=$3`,
       [...scope, thread.id],
     );
     let conversationId = conversation.rows[0]?.id;
     const first = thread.messages[0];
     const peer = first.contact;
     let newContact = false;
-    if (conversationId) counts.conversations.existing++;
-    else {
+    if (conversationId) {
+      if (
+        thread.provider === "linkedin" &&
+        conversation.rows[0].external_contact_id !== peer.id
+      )
+        throw Error("Chat participant mismatch.");
+      counts.conversations.existing++;
+    } else {
       const contact = await db.query(
         `SELECT id FROM public.contacts WHERE workspace_id=$1
         AND connected_account_id=$2 AND external_contact_id=$3`,
-        [...scope, peer.email],
+        [...scope, peer.id],
       );
       let contactId = contact.rows[0]?.id;
       if (contactId) counts.contacts.existing++;
@@ -83,12 +119,17 @@ export async function persistThread(
         const created = await db.query(
           `INSERT INTO public.contacts
           (workspace_id,connected_account_id,external_contact_id,email_address,display_name)
-          VALUES ($1,$2,$3,$3,$4) RETURNING id`,
-          [...scope, peer.email, peer.name || peer.email],
+          VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+          [
+            ...scope,
+            peer.id,
+            peer.email ?? null,
+            peer.name || peer.email || null,
+          ],
         );
         contactId = created.rows[0].id;
         counts.contacts.inserted++;
-      } else if (!plannedContacts.has(peer.email)) {
+      } else if (!plannedContacts.has(peer.id)) {
         counts.contacts.planned++;
         newContact = true;
       }
@@ -139,7 +180,7 @@ export async function persistThread(
       } else counts.messages.planned++;
     }
     if (!inTransaction) await db.query("COMMIT");
-    if (newContact) plannedContacts.add(peer.email);
+    if (newContact) plannedContacts.add(peer.id);
     return counts;
   } catch (error) {
     if (!inTransaction) await db.query("ROLLBACK");

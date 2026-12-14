@@ -2,24 +2,34 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { getDatabasePool } from "./db.js";
 import { identifier, object } from "./integrations/unipile/email.js";
-import { callbackOrigin } from "./integrations/unipile/client.js";
+import { callbackOrigin, channelFor } from "./integrations/unipile/client.js";
 import { enqueueAccount } from "./gmail-connections.js";
 
-interface Delivery {
+type Delivery = {
   id: string;
   account: string;
-  email: string;
-}
+} & ({ email: string } | { chat: string; message: string });
 export async function enqueue(event: Delivery, pool = getDatabasePool()) {
+  const mail = "email" in event;
+  const provider = mail ? "google" : "linkedin";
   const result = await pool.query(
     `WITH target AS (
-    SELECT id,workspace_id FROM public.connected_accounts WHERE provider='google' AND channel='email'
+    SELECT id,workspace_id,provider FROM public.connected_accounts WHERE provider=$3 AND channel=$4
     AND status='active' AND external_account_id=$2
   ), saved AS (INSERT INTO public.gmail_webhook_events
-    (event_id,external_account_id,email_id,event_type,workspace_id,connected_account_id)
-    SELECT $1,$2,$3,'email.new',workspace_id,id FROM target ON CONFLICT(event_id) DO NOTHING)
+    (event_id,external_account_id,provider,event_type,email_id,chat_id,message_id,workspace_id,connected_account_id)
+    SELECT $1,$2,provider,$5,$6,$7,$8,workspace_id,id FROM target ON CONFLICT(event_id) DO NOTHING)
     SELECT id FROM target`,
-    [event.id, event.account, event.email],
+    [
+      event.id,
+      event.account,
+      provider,
+      channelFor[provider],
+      mail ? "email.new" : "message.new",
+      mail ? event.email : null,
+      mail ? null : event.chat,
+      mail ? null : event.message,
+    ],
   );
   return !!result.rowCount;
 }
@@ -40,7 +50,7 @@ export function webhookRoute(
   saveAccount = enqueueAccount,
 ) {
   const router = express.Router();
-  router.get("/return", (req, res) => {
+  router.get(["/return", "/return/linkedin"], (req, res) => {
     // Navigation hints only. Never reflect provider details or state to the app.
     const error = req.query.error_type;
     const outcome =
@@ -50,9 +60,10 @@ export function webhookRoute(
           ? "cancelled"
           : "pending";
     const origin = callbackOrigin(env.BREVRA_FRONTEND_ORIGIN, true);
+    const channel = req.path.endsWith("/linkedin") ? "linkedin" : "gmail";
     res
       .set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" })
-      .redirect(303, origin + "/#gmail=" + outcome);
+      .redirect(303, origin + "/#" + channel + "=" + outcome);
   });
   router.post(
     "/",
@@ -101,28 +112,39 @@ export function webhookRoute(
       }
       const link =
         event.type === "account.add" || event.type === "account.reconnect";
-      if (event.type !== "email.new" && !link && !lifecycle.has(event.type)) {
+      const provider = event.account_provider;
+      const message = event.type === "message.new" && provider === "linkedin";
+      if (
+        !message &&
+        event.type !== "email.new" &&
+        !link &&
+        !lifecycle.has(event.type)
+      ) {
         res.sendStatus(204);
         return;
       }
-      if (event.account_provider !== "google") {
+      if (
+        (provider !== "google" && provider !== "linkedin") ||
+        (event.type === "email.new" && provider !== "google")
+      ) {
         res.sendStatus(403);
         return;
       }
       const payload = event.payload;
-      if (event.type !== "email.new") {
+      if (!message && event.type !== "email.new") {
         if (
           !object(payload) ||
           ((link || event.type === "account.remove") &&
             (!object(payload.account) ||
               payload.account.id !== event.account_id ||
-              (link && payload.account.provider !== "google")))
+              (link && payload.account.provider !== provider)))
         ) {
           res.sendStatus(400);
           return;
         }
         try {
           await saveAccount({
+            provider,
             id: event.id,
             account: event.account_id,
             type:
@@ -142,25 +164,31 @@ export function webhookRoute(
         }
         return;
       }
+      const receipt = { id: event.id, account: event.account_id };
+      let delivery: Delivery;
       if (
-        !object(payload) ||
-        !identifier(payload.folder_id) ||
-        !object(payload.email) ||
-        !identifier(payload.email.id)
+        message &&
+        object(payload) &&
+        payload.object === "Message" &&
+        payload.provider === "linkedin" &&
+        identifier(payload.chat_id) &&
+        identifier(payload.id)
       ) {
+        delivery = { ...receipt, chat: payload.chat_id, message: payload.id };
+      } else if (
+        !message &&
+        object(payload) &&
+        identifier(payload.folder_id) &&
+        object(payload.email) &&
+        identifier(payload.email.id)
+      ) {
+        delivery = { ...receipt, email: payload.email.id };
+      } else {
         res.sendStatus(400);
         return;
       }
       try {
-        res.sendStatus(
-          (await save({
-            id: event.id,
-            account: event.account_id,
-            email: payload.email.id,
-          }))
-            ? 204
-            : 403,
-        );
+        res.sendStatus((await save(delivery)) ? 204 : 403);
       } catch {
         res.sendStatus(503);
       }

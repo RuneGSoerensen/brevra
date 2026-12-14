@@ -81,12 +81,24 @@ export function conversationStore(
       );
       return rows[0] ?? null;
     },
-    async list(workspaceId: string, ownerId: string, page: Page) {
+    async list(
+      workspaceId: string,
+      ownerId: string,
+      page: Page,
+      channel?: Conversation["channel"],
+    ) {
       const { rows } = await query(
         `${selectConversation}
+        ${channel ? "AND a.channel = $5" : ""}
         ORDER BY coalesce(m.sent_at, m.created_at, c.created_at) DESC, c.id DESC
         LIMIT $3 OFFSET $4`,
-        [workspaceId, ownerId, page.limit, page.offset],
+        [
+          workspaceId,
+          ownerId,
+          page.limit,
+          page.offset,
+          ...(channel ? [channel] : []),
+        ],
       );
       return rows;
     },

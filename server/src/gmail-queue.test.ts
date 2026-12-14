@@ -10,6 +10,7 @@ import { createApp } from "./app.js";
 import { workspaceStore } from "./workspaces.js";
 import { enqueueAccount, gmailConnections } from "./gmail-connections.js";
 import { createUnipileClient } from "./integrations/unipile/client.js";
+import { conversationStore } from "./conversations.js";
 
 // Explicitly uses a fresh loopback-only fixture. Never load the application's .env.
 async function fixture(
@@ -39,6 +40,7 @@ async function fixture(
       "20261201163254_restrict_rls_auto_enable_execute",
       "20261212115845_gmail_webhook_events",
       "20261214120000_gmail_connections",
+      "20261214160000_linkedin_integration",
     ]) {
       await pool.query(
         await readFile(
@@ -69,6 +71,238 @@ async function fixture(
   }
 }
 
+test("LinkedIn connection, Classic history, live delivery, channel filtering and reconnect", () =>
+  fixture(async (pool, owner, workspace) => {
+    const account = "acc_person";
+    const chat = {
+      object: "Chat",
+      id: "chat/",
+      provider: "linkedin",
+      type: "1to1",
+      is_1to1: true,
+      is_group: false,
+      is_channel: false,
+      user_id: "peer",
+      name: "Test Peer",
+      unread_count: 1,
+    };
+    const first = {
+      object: "Message",
+      id: "one",
+      provider: "linkedin",
+      chat_id: chat.id,
+      sender_id: "peer",
+      is_sender: false,
+      text: "First",
+      timestamp: "2026-12-01T10:00:00Z",
+    };
+    let health = "running";
+    const links: {
+      state: string;
+      providers?: string[];
+      account_id?: string;
+      config: unknown;
+      redirect_uri: string;
+    }[] = [];
+    const client = createUnipileClient(
+      {
+        UNIPILE_API_KEY: "fixture",
+        UNIPILE_BASE_URL: "https://api.unipile.com/v2",
+        UNIPILE_CALLBACK_ORIGIN: "https://callback.test",
+        BREVRA_FRONTEND_ORIGIN: "http://localhost:5173",
+      },
+      async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v2/auth/link") {
+          links.push(JSON.parse(String(init?.body)));
+          return Response.json({
+            object: "HostedAuthLink",
+            link: "https://auth.unipile.com/fixture",
+          });
+        }
+        if (path === "/v2/accounts/acc_person")
+          return Response.json({
+            object: "Account",
+            provider: "linkedin",
+            user_id: "self",
+            id: account,
+            name: "Test Person",
+            status: health,
+            is_locked: false,
+            metadata: { products_connection_status: { classic: health } },
+          });
+        if (path.endsWith("/inboxes/CLASSIC/chats"))
+          return Response.json({ data: [chat] });
+        if (path.endsWith("/chats/chat%2F")) return Response.json(chat);
+        if (path.endsWith("/messages")) return Response.json({ data: [first] });
+        if (path.endsWith("/messages/one")) return Response.json(first);
+        if (path.endsWith("/messages/two"))
+          return Response.json({
+            ...first,
+            id: "two",
+            sender_id: "self",
+            is_sender: true,
+            text: "Second",
+            timestamp: "2026-12-02T10:00:00Z",
+          });
+        throw Error("Unexpected request");
+      },
+    );
+    const store = gmailConnections(
+      () => pool,
+      () => client,
+    );
+    const app = createApp(
+      async (token) =>
+        token === "fixture" ? { id: owner, email: null } : null,
+      workspaceStore((sql, values) => pool.query(sql, values)),
+      conversationStore((sql, values) => pool.query(sql, values)),
+      undefined,
+      store,
+    );
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    const request = (path: string, method = "GET") =>
+      fetch(
+        "http://127.0.0.1:" +
+          address.port +
+          "/api/workspaces/" +
+          workspace +
+          path,
+        { method, headers: { authorization: "Bearer fixture" } },
+      );
+    const work = () => processNext(pool, client);
+    try {
+      const response = await request("/accounts/linkedin/connect", "POST");
+      assert.equal(response.status, 201);
+      const { connectionId } = await response.json();
+      const link = links[0];
+      assert.deepEqual(link.providers, ["linkedin"]);
+      assert.deepEqual(link.config, {
+        linkedin: { products: ["classic"], allow_product_selection: false },
+      });
+      assert.equal(
+        link.redirect_uri,
+        "https://callback.test/api/webhooks/unipile/return/linkedin",
+      );
+      const event = {
+        id: "evt_new",
+        account,
+        type: "new",
+        provider: "linkedin",
+        state: link.state,
+      } as const;
+      await enqueueAccount({ ...event, provider: "google" }, pool);
+      assert.equal(await work(), false);
+      await Promise.all([
+        enqueueAccount(event, pool),
+        enqueueAccount(event, pool),
+      ]);
+      await work();
+      assert.equal(
+        (await store.status(workspace, owner, connectionId)).status,
+        "connected",
+      );
+      const [row] = await store.list(workspace, owner);
+      assert.equal(row.displayName, "Test Person");
+      assert.equal(row.sync, "importing");
+      const delivery = {
+        id: "evt_one",
+        account,
+        chat: chat.id,
+        message: "one",
+      };
+      assert.equal(
+        await enqueue({ ...delivery, account: "acc_unknown" }, pool),
+        false,
+      );
+      assert.equal(
+        await enqueue({ id: "evt_mail", account, email: "one" }, pool),
+        false,
+      );
+      await enqueue(delivery, pool);
+      await Promise.all([work(), work()]);
+      assert.equal((await store.list(workspace, owner))[0].sync, "ready");
+      await enqueue(delivery, pool);
+      assert.equal(await work(), false);
+      await enqueue({ ...delivery, id: "evt_two", message: "two" }, pool);
+      await work();
+      assert.deepEqual(
+        (
+          await pool.query(
+            "SELECT external_contact_id,email_address FROM contacts",
+          )
+        ).rows,
+        [{ external_contact_id: "peer", email_address: null }],
+      );
+      assert.deepEqual(
+        (
+          await pool.query(
+            "SELECT direction,status FROM messages ORDER BY sent_at",
+          )
+        ).rows,
+        [
+          { direction: "incoming", status: "received" },
+          { direction: "outgoing", status: "sent" },
+        ],
+      );
+      await pool.query(
+        `WITH a AS (
+        INSERT INTO connected_accounts(workspace_id,channel,provider,external_account_id,display_name,status)
+        VALUES($1,'email','google','acc_mail','Gmail','active') RETURNING id
+      ), t AS (
+        INSERT INTO contacts(workspace_id,connected_account_id,external_contact_id)
+        SELECT $1,id,'peer' FROM a RETURNING id,connected_account_id
+      ) INSERT INTO conversations(workspace_id,connected_account_id,contact_id,external_conversation_id)
+        SELECT $1,connected_account_id,id,'chat/' FROM t`,
+        [workspace],
+      );
+      assert.equal((await (await request("/conversations")).json()).length, 2);
+      const filtered = await (
+        await request("/conversations?limit=1&channel=linkedin")
+      ).json();
+      assert.equal(filtered.length, 1);
+      assert.equal(filtered[0].channel, "linkedin");
+      assert.equal(filtered[0].lastMessagePreview, "Second");
+      assert.equal((await request("/conversations?channel=other")).status, 400);
+      health = "disconnected";
+      await enqueueAccount(
+        { ...event, id: "evt_refresh", type: "refresh" },
+        pool,
+      );
+      await work();
+      assert.equal(
+        (await store.list(workspace, owner))[0].status,
+        "reauth_required",
+      );
+      assert.equal(
+        (await request("/accounts/" + row.id + "/reconnect", "POST")).status,
+        201,
+      );
+      assert.equal(links[1].account_id, account);
+      assert.equal(links[1].providers, undefined);
+      assert.deepEqual(links[1].config, link.config);
+      health = "running";
+      await enqueueAccount(
+        {
+          ...event,
+          id: "evt_reconnect",
+          type: "reconnect",
+          state: links[1].state,
+        },
+        pool,
+      );
+      await work();
+      await work();
+      assert.equal((await store.list(workspace, owner))[0].status, "active");
+      assert.equal((await pool.query("SELECT * FROM messages")).rowCount, 2);
+    } finally {
+      server.close();
+    }
+  }));
+
 test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail persistence", () =>
   fixture(async (pool, owner, workspace) => {
     const external = "acc_fixture";
@@ -95,6 +329,15 @@ test("PostgreSQL receipt, locking, crash recovery, retries and isolated Gmail pe
     interrupted.release(true);
     let broken = true;
     const provider = {
+      linkedin: createUnipileClient(
+        {
+          UNIPILE_API_KEY: "fixture",
+          UNIPILE_BASE_URL: "https://api.unipile.com/v2",
+        },
+        async () => {
+          throw Error("Unexpected request");
+        },
+      ).linkedin,
       gmailAccount: async () => ({
         status: "active",
         mailbox: "owner@example.test",

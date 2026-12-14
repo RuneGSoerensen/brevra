@@ -28,12 +28,13 @@ export function mapThread(emails: Email[], seed: Email, mailbox: string) {
           p.email !== mailbox && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email),
       );
       if (!contact) return [];
-      return [{ ...e, contact, outgoing }];
+      return [{ ...e, contact: { ...contact, id: contact.email }, outgoing }];
     });
   // Gmail native thread IDs never contain a colon. Reserve this namespace for singletons.
   if (seed.thread?.startsWith("single:"))
     throw Error("Reserved thread identifier.");
   return {
+    provider: "google" as const,
     id: seed.thread ?? "single:" + seed.id,
     messages,
     skipped: unique.size - messages.length,

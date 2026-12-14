@@ -31,9 +31,13 @@ export type HistoryMessage = {
 };
 export const pageSize = 25;
 export type GmailRecovery = { id: string; displayName: string };
-export type GmailAccount = {
+export type ConnectionRequest =
+  | { provider: ConnectedAccount["provider"] }
+  | { reconnect: string }
+  | { retry: string };
+export type ConnectedAccount = {
   id: string;
-  provider: "google";
+  provider: "google" | "linkedin";
   displayName: string;
   status:
     | "active"
@@ -101,28 +105,30 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
     conversations(w) + "/" + encodeURIComponent(c);
   const page = (offset: number) => `?limit=${pageSize}&offset=${offset}`;
   const accounts = (w: string) => "/" + encodeURIComponent(w) + "/accounts";
+  function connectionPath(target: ConnectionRequest) {
+    if ("retry" in target)
+      return "/connections/" + encodeURIComponent(target.retry) + "/retry";
+    if ("reconnect" in target)
+      return "/" + encodeURIComponent(target.reconnect) + "/reconnect";
+    return target.provider === "linkedin" ? "/linkedin/connect" : "/connect";
+  }
   return {
     accounts: (w: string, signal: AbortSignal) =>
-      request<GmailAccount[]>(accounts(w), signal),
+      request<ConnectedAccount[]>(accounts(w), signal),
     recoveries: (w: string, signal: AbortSignal) =>
       request<GmailRecovery[]>(accounts(w) + "/recoveries", signal),
-    connect: (w: string, signal: AbortSignal, id?: string, retry = false) =>
+    connect: (w: string, signal: AbortSignal, target: ConnectionRequest) =>
       request<{ connectionId: string; url: string }>(
-        accounts(w) +
-          (id && retry
-            ? "/connections/" + encodeURIComponent(id) + "/retry"
-            : id
-              ? "/" + encodeURIComponent(id) + "/reconnect"
-              : "/connect"),
+        accounts(w) + connectionPath(target),
         signal,
         undefined,
         "POST",
       ),
     connection: (w: string, id: string, signal: AbortSignal) =>
-      request<{ status: ConnectionStatus }>(
-        accounts(w) + "/connections/" + encodeURIComponent(id),
-        signal,
-      ),
+      request<{
+        status: ConnectionStatus;
+        provider: ConnectedAccount["provider"];
+      }>(accounts(w) + "/connections/" + encodeURIComponent(id), signal),
     workspaces: (signal: AbortSignal) => request<Workspace[]>("", signal),
     create: (name: string, signal: AbortSignal) =>
       request<Workspace>("", signal, { name }, "POST"),
@@ -132,8 +138,18 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
       patch: ConversationUpdate,
       signal: AbortSignal,
     ) => request<Summary>(detail(w, c), signal, patch, "PATCH"),
-    conversations: (w: string, offset: number, signal: AbortSignal) =>
-      request<Summary[]>(conversations(w) + page(offset), signal),
+    conversations: (
+      w: string,
+      offset: number,
+      signal: AbortSignal,
+      channel?: Summary["channel"],
+    ) =>
+      request<Summary[]>(
+        conversations(w) +
+          page(offset) +
+          (channel ? "&channel=" + channel : ""),
+        signal,
+      ),
     detail: (w: string, c: string, signal: AbortSignal) =>
       request<Summary>(detail(w, c), signal),
     messages: (w: string, c: string, offset: number, signal: AbortSignal) =>
@@ -151,7 +167,10 @@ export function selectedWorkspace(rows: Workspace[], preferred: string | null) {
 export function displaySummary(row: Summary) {
   return {
     name: row.contactDisplayName?.trim() || "Ukendt kontakt",
-    subject: row.subject?.trim() || "Uden emne",
+    subject:
+      row.channel === "linkedin"
+        ? "Direkte besked"
+        : row.subject?.trim() || "Uden emne",
     preview: row.lastMessagePreview ?? "Ingen beskeder endnu",
     activity: row.lastMessageAt ?? row.createdAt,
   };

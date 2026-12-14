@@ -81,7 +81,7 @@ test("Hosted Auth rejects malformed links, credentials, lookalikes and invalid c
     );
     await assert.rejects(
       client.hostedLink("nonce", new Date()),
-      /Invalid Gmail return/,
+      /Invalid authentication return/,
     );
   }
 });

@@ -1,4 +1,9 @@
 ﻿import { excludedFolders, identifier, parseEmail } from "./email.js";
+import { linkedInSource } from "./linkedin.js";
+
+export type AccountProvider = "google" | "linkedin";
+export const channelFor = { google: "email", linkedin: "linkedin" } as const;
+
 const providers = [
   "google",
   "outlook",
@@ -48,7 +53,7 @@ export function callbackOrigin(value: string | undefined, local = false) {
         ["localhost", "127.0.0.1"].includes(url.hostname)
       ))
   )
-    throw new UnipileError("Invalid Gmail return origin.");
+    throw new UnipileError("Invalid authentication return origin.");
   return url.origin;
 }
 
@@ -212,23 +217,45 @@ export function createUnipileClient(
 
   return {
     gmailAccount,
+    linkedin: linkedInSource(
+      async (id) => {
+        const url = new URL(base + "/accounts/" + accountPath(id));
+        const raw = await requestJson(url);
+        return { raw, account: parseAccount(raw) };
+      },
+      (id, path, query) => {
+        const url = new URL(base + "/" + accountPath(id) + path);
+        url.search = new URLSearchParams(query).toString();
+        return requestJson(url);
+      },
+    ),
     async hostedLink(
       state: string,
       expires: Date,
       accountId?: string,
+      provider: AccountProvider = "google",
       signal?: AbortSignal,
     ) {
       const redirect =
         callbackOrigin(env.UNIPILE_CALLBACK_ORIGIN) +
-        "/api/webhooks/unipile/return";
+        "/api/webhooks/unipile/return" +
+        (provider === "linkedin" ? "/linkedin" : "");
       callbackOrigin(env.BREVRA_FRONTEND_ORIGIN, true);
       const result = await requestJson(new URL(base + "/auth/link"), signal, {
         expires_on: expires.toISOString(),
         redirect_uri: redirect,
         state,
-        config: { google: { oauth_scope: ["openid", "email", readScope] } },
+        config:
+          provider === "linkedin"
+            ? {
+                linkedin: {
+                  products: ["classic"],
+                  allow_product_selection: false,
+                },
+              }
+            : { google: { oauth_scope: ["openid", "email", readScope] } },
         ...(accountId === undefined
-          ? { providers: ["google"] }
+          ? { providers: [provider] }
           : { account_id: accountPath(accountId) }),
       });
       if (
