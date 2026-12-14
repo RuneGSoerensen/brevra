@@ -67,5 +67,5 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
-      - name: Test provider queue and AI context against PostgreSQL
+      - name: Test provider queue, AI context and draft transactions against PostgreSQL
         run: npm run test:gmail-queue -w server

@@ -1,6 +1,12 @@
 import type { AiPreferences } from "../../types/ai";
 
 export type ReplySuggestion = AiPreferences & {
+  id: string;
+  version: number;
+  status: "available" | "approved";
+  editedAt: string | null;
+  approvedAt: string | null;
+  outdated: boolean;
   conversationId: string;
   basedOnMessageId: string;
   text: string;
@@ -66,11 +72,15 @@ export type ConversationUpdate = Partial<
   Pick<Summary, "isUnread" | "isPriority" | "needsReply" | "status">
 >;
 
+export class DraftConflict extends Error {}
+export type DraftChange = { version: number; text?: string };
+export type EditBuffer = { id: string; version: number; text: string };
+
 export function inboxApi(token: string, onUnauthorized: () => void) {
   async function request<T>(
     path: string,
     signal: AbortSignal,
-    body?: { name: string } | ConversationUpdate | AiPreferences,
+    body?: { name: string } | ConversationUpdate | AiPreferences | DraftChange,
     method = "GET",
   ): Promise<T> {
     async function unauthorized(): Promise<never> {
@@ -95,6 +105,10 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
       throw new Error("Kunne ikke kontakte Brevra. Kontrollér forbindelsen.");
     }
     if (response.status === 401) return unauthorized();
+    if (response.status === 409 && path.includes("/ai/"))
+      throw new DraftConflict(
+        "Udkastet eller samtalen er ændret. Hent den seneste version.",
+      );
     if (path.endsWith("/ai/generate")) {
       if (response.status === 422)
         throw new Error("Der er ingen modtaget besked at svare på.");
@@ -134,10 +148,29 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
     return target.provider === "linkedin" ? "/linkedin/connect" : "/connect";
   }
   return {
+    draft: (w: string, c: string, signal: AbortSignal) =>
+      request<ReplySuggestion | null>(detail(w, c) + "/ai/draft", signal),
+    changeDraft: (
+      w: string,
+      c: string,
+      id: string,
+      action: "edit" | "approve" | "discard",
+      body: DraftChange,
+      signal: AbortSignal,
+    ) =>
+      request<ReplySuggestion | null>(
+        detail(w, c) +
+          "/ai/drafts/" +
+          encodeURIComponent(id) +
+          (action === "edit" ? "" : "/" + action),
+        signal,
+        body,
+        action === "edit" ? "PATCH" : "POST",
+      ),
     generateReply: (
       w: string,
       c: string,
-      preferences: AiPreferences,
+      preferences: AiPreferences & { draftId?: string; version?: number },
       signal: AbortSignal,
     ) =>
       request<ReplySuggestion>(

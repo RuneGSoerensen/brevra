@@ -17,6 +17,7 @@ import {
   displaySummary,
   type ConversationUpdate,
   type InboxApi,
+  type EditBuffer,
   type Summary,
 } from "./api";
 import { usePages } from "./usePages";
@@ -182,7 +183,7 @@ function Thread({
   );
 }
 
-export function LiveInbox(props: Context) {
+export function LiveInbox(props: Context & { edits: Map<string, EditBuffer> }) {
   const [scope, setScope] = useState<InboxScope>("inbox");
   const channel = scope === "email" || scope === "linkedin" ? scope : undefined;
   // Each channel has independent pagination and pending requests.
@@ -198,6 +199,7 @@ export function LiveInbox(props: Context) {
 }
 
 function InboxView({
+  edits,
   workspace,
   api,
   revision,
@@ -205,6 +207,7 @@ function InboxView({
   scope,
   setScope,
 }: Context & {
+  edits: Map<string, EditBuffer>;
   channel?: Summary["channel"];
   scope: InboxScope;
   setScope: (scope: InboxScope) => void;
@@ -395,6 +398,8 @@ function InboxView({
         )}
       </section>
       <LiveAssistant
+        edits={edits}
+        refresh={list.refreshCount}
         key={workspace + ":" + selected?.id}
         api={api}
         workspace={workspace}

@@ -99,6 +99,7 @@ export function buildContext(
     break;
   }
   return {
+    history: newestFirst.map(({id,sentAt,direction}) => [id,sentAt,direction]),
     basedOnMessageId: basis.id,
     input: serialize(),
     channel: header.channel,

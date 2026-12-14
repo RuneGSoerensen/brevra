@@ -8,6 +8,7 @@ export function usePages<T extends { id: string }>(
   revision = 0,
 ) {
   const refreshed = useRef(revision);
+  const [refreshCount, setRefreshCount] = useState(0);
   const [request, setRequest] = useState({ offset: 0 });
   const [state, setState] = useState<{
     rows: T[];
@@ -66,6 +67,7 @@ export function usePages<T extends { id: string }>(
           offset += batch.length;
           more = batch.length === pageSize;
         } while (more && offset < state.next);
+        setRefreshCount((count) => count + 1);
         setState((previous) => ({
           ...previous,
           rows: [...rows.values()],
@@ -91,6 +93,7 @@ export function usePages<T extends { id: string }>(
     };
   }, [paged, load, request, state.completed, state.next, revision]);
   return {
+    refreshCount,
     rows: state.rows,
     replaceRow: (updated: T) =>
       setState((previous) => ({

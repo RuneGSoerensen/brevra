@@ -27,6 +27,9 @@ async function run() {
   let recovery = false;
   let added = false;
   let aiStatus = 200;
+  let saved: import("../src/features/live/api").ReplySuggestion | null = null;
+  let allowReplace = false;
+  window.confirm = () => allowReplace;
   let aiSignal: AbortSignal | undefined;
   let finishAi: (() => void) | undefined;
   const requests: string[] = [];
@@ -128,6 +131,28 @@ async function run() {
       );
     }
     const id = decodeURIComponent(path.split("/")[5]);
+    if (path.endsWith("/ai/draft"))
+      return reply(saved?.conversationId === id ? saved : null);
+    if (path.includes("/ai/drafts/")) {
+      const body = JSON.parse(String(init?.body));
+      if (
+        !saved ||
+        saved.id !== path.split("/")[8] ||
+        body.version !== saved.version
+      )
+        return reply({}, 409);
+      if (aiStatus !== 200) return reply({}, aiStatus);
+      if (path.endsWith("/discard")) saved = null;
+      else
+        saved = {
+          ...saved,
+          version: saved.version + 1,
+          status: body.text ? "available" : "approved",
+          text: body.text ?? saved.text,
+          editedAt: body.text ? "today" : saved.editedAt,
+        };
+      return reply(saved);
+    }
     if (path.endsWith("/ai/generate")) {
       check(init?.method === "POST", "AI method");
       requests.push(String(init.body));
@@ -136,16 +161,21 @@ async function run() {
       await new Promise<void>((resolve) => {
         finishAi = resolve;
       });
-      return reply(
-        {
+      if (aiStatus === 200 && !init.signal?.aborted)
+        saved = {
+          id: "draft" + number,
+          version: 1,
+          status: "available",
+          outdated: false,
+          editedAt: null,
+          approvedAt: null,
           ...JSON.parse(String(init.body)),
           conversationId: id,
           basedOnMessageId: "basis",
           generatedAt: "2026-01-02T10:00:00Z",
           text: "<em>Forslag " + number + "</em>",
-        },
-        aiStatus,
-      );
+        };
+      return reply(saved, aiStatus);
     }
     if (init?.method === "PATCH") {
       check(
@@ -313,7 +343,8 @@ async function run() {
   await click("Prøv igen");
   await act(async () => finishAi?.());
   check(
-    requests[2] === '{"tone":"casual","length":"detailed"}' &&
+    requests[2] ===
+      '{"tone":"casual","length":"detailed","draftId":"draft1","version":1}' &&
       text().includes("Forslag 3"),
     "Retry with new settings",
   );
@@ -332,6 +363,69 @@ async function run() {
     "Discard late reply after conversation switch",
   );
   await click("Samtale 0");
+  check(text().includes("Forslag 3"), "Restore persisted draft");
+  if (mobile) await click("Åbn AI-assistent");
+  await click("Rediger svar");
+  const editor = () => container.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(editor(), "Min tekst");
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  check(text().includes("Ændringer ikke gemt"), "Unsaved edit");
+  await click("Generer igen");
+  check(requests.length === 4, "Cancel replacement");
+  await click("Samtale 2");
+  check(!editor(), "Isolated editor");
+  await click("Samtale 0");
+  check(editor().value === "Min tekst", "Recover local edit");
+  aiStatus = 503;
+  await click("Gem ændringer");
+  check(
+    editor().value === "Min tekst" &&
+      assistant().querySelector('[role="alert"]'),
+    "Failed save",
+  );
+  aiStatus = 409;
+  await click("Gem ændringer");
+  aiStatus = 200;
+  function updateSaved() {
+    if (saved) saved = { ...saved, version: 2, text: "Ny version" };
+  }
+  updateSaved();
+  await click("Hent seneste version");
+  check(
+    editor().value === "Min tekst" && text().includes("Ny version"),
+    "Conflict comparison",
+  );
+  await click("Brug min tekst");
+  await click("Gem ændringer");
+  await click("Godkend svar");
+  check(text().includes("godkendt, men er endnu ikke sendt"), "Approval");
+  await render("remount");
+  check(
+    text().includes("Min tekst") && text().includes("godkendt, men"),
+    "Restore after remount",
+  );
+  function markOutdated() {
+    if (saved) saved = { ...saved, outdated: true };
+  }
+  markOutdated();
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  check(
+    text().includes("muligvis forældet") && !text().includes("godkendt, men"),
+    "Freshness refresh",
+  );
+  allowReplace = true;
+  await click("Kassér udkast");
+  check(
+    !text().includes("Min tekst") && text().includes("Generer svar"),
+    "Discard",
+  );
   check(
     control("Ulæst").ariaPressed === "true" &&
       control("Kræver svar").ariaPressed === "false",
