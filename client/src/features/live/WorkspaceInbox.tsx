@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { inboxApi, selectedWorkspace } from "./api";
+import { inboxApi, selectedWorkspace, type EditBuffer } from "./api";
 import { usePages } from "./usePages";
 import { LiveInbox } from "./LiveInbox";
 import { ConnectedAccounts } from "./ConnectedAccounts";
@@ -24,6 +24,7 @@ export function WorkspaceInbox({
   const list = usePages(load, false);
   const storageKey = "brevra.workspace." + userId;
   const [revision, setRevision] = useState(0);
+  const [edits] = useState(() => new Map<string, EditBuffer>());
   const imported = useCallback(() => setRevision((value) => value + 1), []);
   const [preferred, setPreferred] = useState(() => {
     try {
@@ -153,6 +154,7 @@ export function WorkspaceInbox({
         />
       </div>
       <LiveInbox
+        edits={edits}
         key={workspace.id}
         workspace={workspace.id}
         api={api}

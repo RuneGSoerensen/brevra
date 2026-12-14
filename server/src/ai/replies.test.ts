@@ -52,6 +52,25 @@ function completed(text: string) {
   };
 }
 
+const offlineDrafts: ReturnType<
+  typeof import("./drafts.js").draftStore
+> = async (_, op) =>
+  op.kind === "replace"
+    ? {
+        id: "fixture",
+        conversationId: id,
+        basedOnMessageId: op.context.basedOnMessageId,
+        text: op.text,
+        ...op.preferences,
+        generatedAt: new Date(),
+        version: 1,
+        status: "available",
+        approvedAt: null,
+        editedAt: null,
+        outdated: false,
+      }
+    : null;
+
 test("only authorized, strictly validated explicit requests can reach Responses", async (t) => {
   const calls: string[] = [];
   let empty = false;
@@ -69,10 +88,14 @@ test("only authorized, strictly validated explicit requests can reach Responses"
     })),
     undefined,
     undefined,
-    aiRoute(generate, async (w, user, row) => {
-      assert.deepEqual([w, user, row.id], [workspace, "owner", id]);
-      return empty ? null : context;
-    }),
+    aiRoute(
+      generate,
+      async (w, user, row) => {
+        assert.deepEqual([w, user, row.id], [workspace, "owner", id]);
+        return empty ? null : context;
+      },
+      offlineDrafts,
+    ),
   );
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -136,6 +159,12 @@ test("only authorized, strictly validated explicit requests can reach Responses"
   const result = await post(200);
   assert.ok(Number.isFinite(Date.parse(result.generatedAt)));
   assert.deepEqual(result, {
+    id: "fixture",
+    version: 1,
+    status: "available",
+    approvedAt: null,
+    editedAt: null,
+    outdated: false,
     conversationId: id,
     basedOnMessageId: incoming.id,
     ...preferences,
@@ -201,7 +230,7 @@ test(
       conversationStore(async () => ({ rows: [conversation] })),
       undefined,
       undefined,
-      aiRoute(generate, async () => context),
+      aiRoute(generate, async () => context, offlineDrafts),
     );
     const server = app.listen(0, "127.0.0.1");
     await once(server, "listening");

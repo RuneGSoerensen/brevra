@@ -81,7 +81,7 @@ export function conversationRoutes(
   router.get("/:conversationId", (_req, res) => {
     res.json(res.locals.conversation);
   });
-  router.post("/:conversationId/ai/generate", ...ai);
+  router.use("/:conversationId/ai", ...ai);
   const parsePatch = express.json({ limit: "4kb" });
   router.patch<{ workspaceId: string; conversationId: string }>(
     "/:conversationId",

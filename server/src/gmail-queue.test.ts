@@ -12,6 +12,8 @@ import { enqueueAccount, gmailConnections } from "./gmail-connections.js";
 import { createUnipileClient } from "./integrations/unipile/client.js";
 import { conversationStore } from "./conversations.js";
 import { loadContext } from "./ai/context.js";
+import { draftStore } from "./ai/drafts.js";
+import { aiRoute } from "./ai/route.js";
 
 // Explicitly uses a fresh loopback-only fixture. Never load the application's .env.
 async function fixture(
@@ -42,6 +44,7 @@ async function fixture(
       "20261212115845_gmail_webhook_events",
       "20261214120000_gmail_connections",
       "20261214160000_linkedin_integration",
+      "20261214210000_persistent_ai_drafts",
     ]) {
       await pool.query(
         await readFile(
@@ -72,16 +75,11 @@ async function fixture(
   }
 }
 
-test("AI context scopes history, orders by platform time and preserves the latest incoming", () =>
-  fixture(async (pool, owner, workspace) => {
-    const query = pool.query.bind(pool);
-    async function thread(
-      channel: string,
-      provider: string,
-      scope = workspace,
-    ) {
-      const { rows } = await pool.query(
-        `WITH account AS (
+async function draftFixture(pool: Pool, owner: string, workspace: string) {
+  const query = pool.query.bind(pool);
+  async function thread(channel: string, provider: string, scope = workspace) {
+    const { rows } = await pool.query(
+      `WITH account AS (
            INSERT INTO connected_accounts(workspace_id,channel,provider,external_account_id,display_name,status)
            VALUES($1,$2,$3,gen_random_uuid(),'fixture','active') RETURNING id
          ), contact AS (
@@ -90,39 +88,267 @@ test("AI context scopes history, orders by platform time and preserves the lates
          )
          INSERT INTO conversations(workspace_id,connected_account_id,contact_id,external_conversation_id)
          SELECT $1,connected_account_id,id,'thread' FROM contact RETURNING id`,
-        [scope, channel, provider],
-      );
-      const row = await conversationStore(query).find(scope, owner, rows[0].id);
-      assert(row);
-      return row;
-    }
-    const gmail = await thread("email", "google");
-    const linkedin = await thread("linkedin", "linkedin");
-    const otherWorkspace = (
-      await pool.query(
-        "INSERT INTO workspaces(owner_user_id,name) VALUES($1,'other') RETURNING id",
-        [owner],
-      )
-    ).rows[0].id;
-    const other = await thread("email", "google", otherWorkspace);
-    async function add(
-      row: typeof gmail,
-      body: string,
-      status: string,
-      minute = 1,
-    ) {
-      const { rows } = await pool.query(
-        `INSERT INTO messages(workspace_id,conversation_id,connected_account_id,external_message_id,
+      [scope, channel, provider],
+    );
+    const row = await conversationStore(query).find(scope, owner, rows[0].id);
+    assert(row);
+    return row;
+  }
+  const gmail = await thread("email", "google");
+  const linkedin = await thread("linkedin", "linkedin");
+  const otherWorkspace = (
+    await pool.query(
+      "INSERT INTO workspaces(owner_user_id,name) VALUES($1,'other') RETURNING id",
+      [owner],
+    )
+  ).rows[0].id;
+  const other = await thread("email", "google", otherWorkspace);
+  async function add(
+    row: typeof gmail,
+    body: string,
+    status: string,
+    minute = 1,
+  ) {
+    const { rows } = await pool.query(
+      `INSERT INTO messages(workspace_id,conversation_id,connected_account_id,external_message_id,
            direction,body,status,sent_at,send_request_id,approved_at,recipient_address)
          SELECT workspace_id,id,connected_account_id,gen_random_uuid(),
            CASE WHEN $3='received' THEN 'incoming' ELSE 'outgoing' END,$2,$3,
            CASE WHEN $3 IN ('received','sent') THEN timestamptz '2026-01-01 UTC' + $4 * interval '1 minute' END,
            CASE WHEN $3 IN ('pending','failed') THEN gen_random_uuid() END,now(),'fixture@example.test'
          FROM conversations WHERE id=$1 RETURNING id`,
-        [row.id, body, status, minute],
+      [row.id, body, status, minute],
+    );
+    return rows[0].id;
+  }
+  return { query, gmail, linkedin, other, otherWorkspace, add };
+}
+
+test("persistent drafts, authorization, conflicts, freshness and dispatch association", () =>
+  fixture(async (pool, owner, workspace) => {
+    const { query, gmail, linkedin, other, otherWorkspace, add } =
+      await draftFixture(pool, owner, workspace);
+    const source = await add(gmail, "question", "received");
+    const foreign = await add(linkedin, "other", "received");
+    const store = draftStore(() => pool);
+    let duringGeneration: (() => Promise<void>) | undefined;
+    let calls = 0,
+      fail = false;
+    const app = createApp(
+      async (token) => ({ id: token, email: null }),
+      workspaceStore(query),
+      conversationStore(query),
+      undefined,
+      undefined,
+      aiRoute(
+        async () => {
+          calls++;
+          if (fail) throw Error();
+          await duringGeneration?.();
+          return "suggestion";
+        },
+        (w, u, c) => loadContext(w, u, c, query),
+        store,
+      ),
+    );
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      assert(address && typeof address !== "string");
+      const port = address.port;
+      async function request(
+        path: string,
+        status: number,
+        body?: unknown,
+        token = owner,
+        c = gmail.id,
+        w = workspace,
+      ) {
+        const res = await fetch(
+          `http://127.0.0.1:${port}/api/workspaces/${w}/conversations/${c}/ai/${path}`,
+          {
+            method:
+              body === undefined
+                ? "GET"
+                : path.startsWith("drafts/") && path.split("/").length === 2
+                  ? "PATCH"
+                  : "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(token ? { authorization: "Bearer " + token } : {}),
+            },
+            body: JSON.stringify(body),
+          },
+        );
+        assert.equal(
+          res.status,
+          status,
+          path + " expected " + status + " got " + res.status,
+        );
+        return res.json();
+      }
+      const preferences = { tone: "friendly", length: "short" } as const;
+      await request("draft", 401, undefined, "");
+      await request("draft", 404, undefined, crypto.randomUUID());
+      await request("drafts/bad", 400, { text: "x", version: 1 });
+      await request("generate", 404, {
+        ...preferences,
+        draftId: crypto.randomUUID(),
+        version: 1,
+      });
+      assert.equal(calls, 0);
+      const read = () => request("draft", 200);
+      assert.equal(await read(), null);
+      const original = await request("generate", 200, preferences);
+      assert.deepEqual(await read(), original);
+      assert.equal(original.basedOnMessageId, source);
+      assert.equal(original.tone, preferences.tone);
+      assert.equal(original.length, preferences.length);
+      const path = "drafts/" + original.id;
+      const edit = { text: "reviewed", version: 1 };
+      await request(path, 404, edit, owner, linkedin.id);
+      await request(path, 404, edit, owner, other.id, otherWorkspace);
+      for (const text of [" ", "x".repeat(4001), false])
+        await request(path, 400, { ...edit, text });
+      await request(path, 400, { ...edit, status: "approved" });
+      await request(path + "/approve", 400, { version: 1, approvedAt: "now" });
+      await request("generate", 409, preferences);
+      fail = true;
+      await request("generate", 500, {
+        ...preferences,
+        draftId: original.id,
+        version: 1,
+      });
+      fail = false;
+      assert.deepEqual(await read(), original);
+      const scope = { workspace, owner, conversation: gmail.id };
+      const context = await loadContext(workspace, owner, gmail, query);
+      assert(context);
+      const replace = {
+        kind: "replace",
+        context,
+        preferences,
+        text: "new",
+        expected: original,
+      } as const;
+      await pool.query(
+        "ALTER TABLE ai_drafts ADD CONSTRAINT fixture_failure CHECK(text<>'reject')",
       );
-      return rows[0].id;
+      await assert.rejects(store(scope, { ...replace, text: "reject" }), {
+        code: "23514",
+      });
+      assert.deepEqual(await read(), original);
+      // The provider waits for another HTTP request to commit. Holding a lock
+      // through generation would prevent the concurrent writer from completing.
+      duringGeneration = async () => {
+        await request(path, 200, edit);
+      };
+      await request("generate", 409, {
+        ...preferences,
+        draftId: original.id,
+        version: 1,
+      });
+      const edited = await read();
+      assert.equal(edited.version, 2);
+      assert(edited.editedAt);
+      await request(path, 409, edit);
+      await request(path + "/approve", 409, { version: 1 });
+      await assert.rejects(store(scope, replace), { status: 409 });
+      duringGeneration = async () => {
+        await request(path + "/approve", 200, { version: 2 });
+      };
+      await request("generate", 409, {
+        ...preferences,
+        draftId: original.id,
+        version: 2,
+      });
+      duringGeneration = undefined;
+      const approved = await read();
+      assert.equal(approved.status, "approved");
+      assert.equal(approved.text, "reviewed");
+      assert(approved.approvedAt);
+      assert.deepEqual(
+        await request(path + "/approve", 200, { version: 3 }),
+        approved,
+      );
+      await assert.rejects(store(scope, { ...replace, expected: edited }), {
+        status: 409,
+      });
+      assert.equal(
+        (
+          await pool.query("SELECT id FROM messages WHERE conversation_id=$1", [
+            gmail.id,
+          ])
+        ).rowCount,
+        1,
+      );
+      const revised = await request(path, 200, {
+        text: "revision",
+        version: 3,
+      });
+      assert.equal(revised.approvedAt, null);
+      assert.equal(revised.status, "available");
+      const attempts = await Promise.allSettled(
+        [1, 2].map(() => store(scope, { ...replace, expected: revised })),
+      );
+      assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 1);
+      assert.equal(
+        (
+          await pool.query("SELECT status FROM ai_drafts WHERE id=$1", [
+            original.id,
+          ])
+        ).rows[0].status,
+        "ignored",
+      );
+      await request(path, 409, edit);
+      const fresh = await read();
+      const second = "drafts/" + fresh.id;
+      await request(second + "/approve", 200, { version: 1 });
+      await add(gmail, "reply", "sent", 2);
+      assert.equal((await read()).outdated, true);
+      await request(second + "/approve", 409, { version: 2 });
+      const next = await request("generate", 200, {
+        ...preferences,
+        draftId: fresh.id,
+        version: 2,
+      });
+      assert.equal(next.outdated, false);
+      await add(gmail, "new", "received", 3);
+      const third = "drafts/" + next.id;
+      await request(third + "/approve", 409, { version: 1 });
+      assert.equal((await read()).outdated, true);
+      await request(third + "/discard", 200, { version: 1 });
+      assert.equal(await read(), null);
+      await request(third, 409, edit);
+      const last = await request("generate", 200, preferences);
+      await request("drafts/" + last.id + "/approve", 200, { version: 1 });
+      const insert =
+        "INSERT INTO ai_drafts(workspace_id,conversation_id,based_on_message_id,text,tone,length) VALUES($1,$2,$3,'x','friendly','short')";
+      await assert.rejects(pool.query(insert, [workspace, gmail.id, source]), {
+        code: "23505",
+      });
+      await pool.query(
+        `INSERT INTO messages(workspace_id,conversation_id,connected_account_id,ai_draft_id,direction,body,status,sent_at,send_request_id,approved_at,recipient_address)
+VALUES($1,$2,$3,$4,'outgoing','fixture','sent',now(),gen_random_uuid(),now(),'fixture@example.test')`,
+        [workspace, gmail.id, gmail.connectedAccountId, last.id],
+      );
+      assert.equal(await read(), null);
+      await request("drafts/" + last.id, 409, { ...edit, version: 2 });
+      await assert.rejects(pool.query(insert, [workspace, gmail.id, foreign]), {
+        code: "23503",
+      });
+      await pool.query(insert, [workspace, gmail.id, source]);
+      assert.equal((await read()).outdated, true);
+    } finally {
+      server.close();
     }
+  }));
+
+test("AI context scopes history, orders by platform time and preserves the latest incoming", () =>
+  fixture(async (pool, owner, workspace) => {
+    const { query, gmail, linkedin, other, otherWorkspace, add } =
+      await draftFixture(pool, owner, workspace);
     const read = () => loadContext(workspace, owner, gmail, query);
     await add(other, "unrelated", "received");
     await add(linkedin, "LinkedIn only", "received");
