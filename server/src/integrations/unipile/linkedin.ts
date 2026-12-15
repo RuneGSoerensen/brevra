@@ -250,5 +250,16 @@ export function linkedInSource(
     if (message)
       return { provider: "linkedin", id: chat.id, messages: [message] };
   }
-  return { identity, history, delivery };
+  async function verifyChat(id: string, chatId: string, peer: string) {
+    const { self, status, multiple } = await identity(id);
+    if (status !== "active" || multiple) return false;
+    const raw = await get(id, "/chats/" + segment(chatId));
+    return (
+      object(raw) &&
+      object(raw.user) &&
+      raw.user.type === "individual" &&
+      directChat(raw, self, chatId)?.contact.id === peer
+    );
+  }
+  return { identity, history, delivery, verifyChat };
 }

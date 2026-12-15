@@ -47,10 +47,10 @@ type Job = {
 async function accountInfo(provider: Provider, job: Job) {
   if (job.provider === "linkedin")
     return provider.linkedin.identity(job.external_account_id);
-  const { mailbox, status } = await provider.gmailAccount(
+  const { mailbox, status, canSend } = await provider.gmailAccount(
     job.external_account_id,
   );
-  return { displayName: mailbox, status };
+  return { displayName: mailbox, status, canSend };
 }
 
 async function complete(
@@ -63,19 +63,24 @@ async function complete(
     external_account_id: external,
     connection_id: id,
   } = job;
-  const { displayName, status } = await accountInfo(provider, job);
+  const info = await accountInfo(provider, job);
+  const { displayName, status } = info;
   if (status === "ineligible") throw new InvalidEvent();
   if (status !== "active") throw Error("Account unavailable.");
   const {
     rows: [session],
   } = await db.query(
-    `SELECT c.kind,c.account_id FROM public.gmail_connections c
+    `SELECT c.kind,c.account_id,c.request_send FROM public.gmail_connections c
      JOIN public.workspaces w ON w.id=c.workspace_id AND w.owner_user_id=c.user_id
      WHERE c.id=$1 AND c.workspace_id=$2 AND c.provider=$3 AND c.status='verifying'
      FOR UPDATE OF c FOR SHARE OF w`,
     [id, workspace, job.provider],
   );
-  if (!session) throw new InvalidEvent();
+  if (
+    !session ||
+    (session.request_send && !("canSend" in info && info.canSend))
+  )
+    throw new InvalidEvent();
   const result =
     session.kind === "new"
       ? await db.query(
@@ -92,9 +97,9 @@ async function complete(
           ],
         )
       : await db.query(
-          `UPDATE public.connected_accounts SET status='active',display_name=$3
+          `UPDATE public.connected_accounts SET status='active',display_name=$3,gmail_send=$7
          WHERE workspace_id=$1 AND external_account_id=$2 AND id=$4
-         AND provider=$5 AND channel=$6 AND status<>'disconnected' RETURNING id`,
+         AND provider=$5 AND channel=$6 AND status<>'disconnected' AND ($5<>'google' OR display_name IN ('Gmail',$3)) RETURNING id`,
           [
             workspace,
             external,
@@ -102,6 +107,7 @@ async function complete(
             session.account_id,
             job.provider,
             channelFor[job.provider],
+            session.request_send,
           ],
         );
   if (!result.rowCount) throw new InvalidEvent();
@@ -139,13 +145,23 @@ async function processDelivery(
   );
   if (!target || target.status === "disconnected") throw new InvalidEvent();
   if (job.event_type !== "email.new" && job.event_type !== "message.new") {
-    const status =
+    const info =
       job.event_type === "remove"
-        ? "disconnected"
-        : (await accountInfo(provider, job)).status;
+        ? undefined
+        : await accountInfo(provider, job);
+    const status = info?.status ?? "disconnected";
     await db.query(
-      "UPDATE public.connected_accounts SET status=$2 WHERE id=$1",
-      [account, status === "ineligible" ? "reauth_required" : status],
+      "UPDATE public.connected_accounts SET status=$2,gmail_send=gmail_send AND $3 WHERE id=$1",
+      [
+        account,
+        status === "ineligible" ? "reauth_required" : status,
+        !!(
+          info &&
+          "canSend" in info &&
+          info.canSend &&
+          info.displayName === target.display_name
+        ),
+      ],
     );
     return;
   }

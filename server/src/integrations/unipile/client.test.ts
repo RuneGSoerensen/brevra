@@ -10,6 +10,41 @@ const env = {
   UNIPILE_BASE_URL: "https://api.unipile.com/v2",
 };
 
+test("send contracts require a single verifiable provider id and never retry a timeout", async () => {
+  for (const message_id of [null, ["one", "two"], "", undefined]) {
+    const source = createUnipileClient(env, async () =>
+      Response.json({ object: "MessageSent", message_id }),
+    );
+    await assert.rejects(source.sendLinkedIn("acc_one", "existing", "text"));
+  }
+  let calls = 0;
+  const source = createUnipileClient(
+    env,
+    async (_url, init) => {
+      calls++;
+      return new Promise<Response>((_, reject) => {
+        const timer = setTimeout(() => reject(Error("timeout missing")), 500);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(Error());
+        });
+      });
+    },
+    10,
+  );
+  await assert.rejects(
+    source.sendEmail(
+      "acc_one",
+      "peer@example.test",
+      "reference",
+      "subject",
+      "text",
+    ),
+    /timed out/,
+  );
+  assert.equal(calls, 1);
+});
+
 test("v2 Hosted Auth uses mutually exclusive Google and reconnect variants with read-only permissions", async () => {
   for (const id of [undefined, "acc_one"]) {
     let payload;

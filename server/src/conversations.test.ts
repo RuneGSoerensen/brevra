@@ -13,12 +13,12 @@ test("conversation API with isolated SQL fixtures", async (t) => {
   db.exec(`
     ATTACH ':memory:' AS public;
     CREATE TABLE public.workspaces(id TEXT, owner_user_id TEXT, name TEXT, created_at TEXT, updated_at TEXT);
-    CREATE TABLE public.connected_accounts(id TEXT, workspace_id TEXT, channel TEXT);
+    CREATE TABLE public.connected_accounts(id TEXT, workspace_id TEXT, channel TEXT,status TEXT,provider TEXT,gmail_send INTEGER);
     CREATE TABLE public.contacts(id TEXT, workspace_id TEXT, connected_account_id TEXT, display_name TEXT);
     CREATE TABLE public.conversations(id TEXT, workspace_id TEXT, connected_account_id TEXT, contact_id TEXT,
       subject TEXT, status TEXT, is_unread INTEGER, is_priority INTEGER, needs_reply INTEGER, created_at TEXT, updated_at TEXT);
     CREATE TABLE public.messages(id TEXT, workspace_id TEXT, conversation_id TEXT, direction TEXT, body TEXT,
-      status TEXT, sent_at TEXT, created_at TEXT);
+      status TEXT, sent_at TEXT, created_at TEXT,send_request_id TEXT,send_attempt INTEGER,send_started_at TEXT,error_code TEXT);
   `);
   const id = (n: number) =>
     "10000000-0000-0000-0000-" + String(n).padStart(12, "0");
@@ -34,7 +34,7 @@ test("conversation API with isolated SQL fixtures", async (t) => {
       "INSERT INTO public.workspaces VALUES (?, ?, 'Workspace', '2020', '2020')",
     ).run(workspace, owner);
     db.prepare(
-      "INSERT INTO public.connected_accounts VALUES (?, ?, 'email')",
+      "INSERT INTO public.connected_accounts VALUES (?, ?, 'email','active','google',0)",
     ).run(workspace, workspace);
     db.prepare("INSERT INTO public.contacts VALUES (?, ?, ?, 'Contact')").run(
       workspace,
@@ -52,7 +52,7 @@ test("conversation API with isolated SQL fixtures", async (t) => {
     ).run(conversation, workspace, workspace, workspace);
   }
   const insert = db.prepare(
-    "INSERT INTO public.messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO public.messages VALUES (?, ?, ?, ?, ?, ?, ?, ?,NULL,0,NULL,NULL)",
   );
   insert.run(
     id(7),
@@ -202,6 +202,7 @@ test("conversation API with isolated SQL fixtures", async (t) => {
         ["Imported", "Pending", "Latest"],
       );
       assert.equal(rows[1].sentAt, null);
+      assert.deepEqual(await get(history + "?limit=1&newest=true"), [rows[2]]);
       assert.deepEqual(await get(history + "?limit=1&offset=1"), [rows[1]]);
     },
   );

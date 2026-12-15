@@ -1,3 +1,4 @@
+import { sending } from "./send.js";
 import { webhookRoute } from "./gmail-webhook.js";
 import express from "express";
 import { requireAuth, type VerifyAccessToken } from "./auth.js";
@@ -15,6 +16,7 @@ export function createApp(
   messages = messageStore(),
   accounts = gmailConnections(),
   ai = aiRoute(),
+  send = sending(),
 ) {
   const app = express();
   app.use(
@@ -26,6 +28,7 @@ export function createApp(
       messages,
       accounts,
       ai,
+      send,
     ),
   );
   app.use("/api/webhooks/unipile", webhookRoute());

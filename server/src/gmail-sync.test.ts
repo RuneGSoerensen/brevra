@@ -114,7 +114,10 @@ test("bounded GET-only cursor and offset paging handles overlap and a failed thr
           assert.deepEqual([...url.searchParams], [["cursor", cursor]]);
         else {
           assert.equal(url.searchParams.get("limit"), "2");
-          assert.equal(url.searchParams.get("exclude_folder"), "SPAM,TRASH,DRAFT");
+          assert.equal(
+            url.searchParams.get("exclude_folder"),
+            "SPAM,TRASH,DRAFT",
+          );
         }
         if (++pages === 1)
           return Response.json({ data: [raw, raw], next_cursor: cursor });
@@ -149,9 +152,10 @@ test("SQL fixture supports read-only planning, retries, rollback, scoped associa
       INSERT INTO public.connected_accounts VALUES
         (1,'10000000-0000-0000-0000-000000000001','email','google','acc_a','A','active'),
         (2,'other','email','google','acc_b','B','active');
+      ALTER TABLE public.connected_accounts ADD COLUMN gmail_send INTEGER DEFAULT 0;
       CREATE TABLE public.contacts(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_contact_id,email_address,display_name,UNIQUE(connected_account_id,external_contact_id));
       CREATE TABLE public.conversations(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_conversation_id,contact_id,subject,is_unread,needs_reply,status DEFAULT 'open',is_priority DEFAULT 0,created_at,updated_at,UNIQUE(connected_account_id,external_conversation_id));
-      CREATE TABLE public.messages(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_message_id,conversation_id,body,sent_at,direction,status,created_at,UNIQUE(connected_account_id,external_message_id));
+      CREATE TABLE public.messages(id INTEGER PRIMARY KEY,workspace_id,connected_account_id,external_message_id,conversation_id,body,sent_at,direction,status,created_at,send_request_id,send_attempt,send_started_at,error_code,UNIQUE(connected_account_id,external_message_id));
     `);
     let readOnly = false;
     let fail = false;

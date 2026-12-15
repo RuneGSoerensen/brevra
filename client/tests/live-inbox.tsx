@@ -33,8 +33,13 @@ async function run() {
   let aiSignal: AbortSignal | undefined;
   let finishAi: (() => void) | undefined;
   const requests: string[] = [];
+  let enabled = false;
+  let finishSend: (() => void) | undefined;
+  const sent: string[] = [];
+  let sendResult: { status: string; uncertain?: boolean } = { status: "sent" };
   const summary = (id: string) => ({
     id,
+    canSend: enabled,
     contactDisplayName: null,
     subject: id,
     channel: id === "Privat" ? "linkedin" : "email",
@@ -92,6 +97,8 @@ async function run() {
         {
           id: "one",
           displayName: "one@example.test",
+          sendingEnabled: true,
+          canSend: false,
           provider: "google",
           status: "active",
           sync,
@@ -131,6 +138,14 @@ async function run() {
       );
     }
     const id = decodeURIComponent(path.split("/")[5]);
+    if (path.endsWith("/send")) {
+      sent.push(String(init?.body));
+      await new Promise<void>((resolve) => {
+        finishSend = resolve;
+      });
+      if (JSON.parse(sent.at(-1)!).draftId) saved = null;
+      return reply(sendResult);
+    }
     if (path.endsWith("/ai/draft"))
       return reply(saved?.conversationId === id ? saved : null);
     if (path.includes("/ai/drafts/")) {
@@ -201,6 +216,19 @@ async function run() {
         });
       }
       return reply([
+        ...(enabled && sendResult.status === "failed"
+          ? [
+              {
+                id: "failed",
+                direction: "outgoing",
+                status: "failed",
+                body: "igen",
+                sendRequestId: JSON.parse(sent.at(-1)!).sendRequestId,
+                attempt: 1,
+                createdAt: "2026-01-01T10:00:00Z",
+              },
+            ]
+          : []),
         {
           id: "m",
           direction: "outgoing",
@@ -492,6 +520,7 @@ async function run() {
     text().includes("Historik Mail") && !text().includes("Historik Privat"),
     "Mobile email filter",
   );
+  enabled = true;
   rows.push({ id: "b", name: "Andet" });
   localStorage.setItem("brevra.workspace.second", "b");
   await render("second");
@@ -506,11 +535,97 @@ async function run() {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   check(text().includes("Historik Samtale 0"), "Workspace switch");
+  await click("Samtale 0");
+  const composer = () =>
+    container.querySelector<HTMLTextAreaElement>("#manual-reply")!;
+  const typeReply = async (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!.call(composer(), value);
+      composer().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await typeReply("manuel");
+  await click("Samtale 2");
+  check(!composer().value, "Separate manual buffers");
+  await click("Samtale 0");
+  check(
+    composer().value === "manuel" && visible(composer()),
+    "Restore composer",
+  );
+  const sendButton = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send svar"]',
+    )!;
+  await act(async () => {
+    sendButton().click();
+    sendButton().click();
+  });
+  check(
+    sent.length === 1 &&
+      JSON.parse(sent[0]).text === "manuel" &&
+      text().includes("Sender…") &&
+      sendButton().disabled,
+    "Single manual request",
+  );
+  await act(async () => finishSend?.());
+  check(!composer().value && text().includes("Sendt"), "Confirmed manual");
+  for (const result of [
+    { status: "pending" },
+    { status: "failed" },
+    { status: "pending", uncertain: true },
+  ]) {
+    sendResult = result;
+    await typeReply("igen");
+    await act(async () => sendButton().click());
+    await act(async () => finishSend?.());
+    check(
+      text().includes(
+        result.uncertain
+          ? "kunne ikke bekræftes"
+          : result.status === "failed"
+            ? "Afsendelse mislykkedes"
+            : "Afventer bekræftelse",
+      ),
+      "Dispatch outcome",
+    );
+    if (result.status === "failed") {
+      const failed = JSON.parse(sent.at(-1)!);
+      await click("Prøv igen");
+      const retry = JSON.parse(sent.at(-1)!);
+      check(
+        retry.sendRequestId === failed.sendRequestId &&
+          retry.retryAttempt === 1 &&
+          !retry.text,
+        "Explicit immutable retry",
+      );
+      sendResult = { status: "sent" };
+      await act(async () => finishSend?.());
+    }
+  }
+  sendResult = { status: "sent" };
+  await click("Åbn AI-assistent");
+  await click("Generer svar");
+  await act(async () => finishAi?.());
+  await click("Godkend svar");
+  check(sent.length === 5, "Approval must not dispatch");
+  await click("Send godkendt svar");
+  const approved = JSON.parse(sent.at(-1)!);
+  check(
+    approved.draftId && approved.version && !approved.text,
+    "Only persisted approval",
+  );
+  await act(async () => finishSend?.());
+  check(!text().includes("Send godkendt svar"), "Retired draft");
+  await typeReply("private");
+
   await click("Forbundne konti");
   check(
     text().includes("one@example.test") && text().includes("Login påkrævet"),
     "Gmail accounts",
   );
+  check(text().includes("Tillad afsendelse"), "Gmail upgrade");
   await click("Luk");
   await act(async () => control("Behandlet").click());
   await click("Generer svar");
@@ -518,6 +633,7 @@ async function run() {
     select.value = "b";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  check(!composer(), "Workspace isolation");
   await act(async () => finishUpdate?.());
   await act(async () => finishAi?.());
   check(

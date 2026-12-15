@@ -69,6 +69,22 @@ export function accountRoutes(
     if (result.error) res.sendStatus(result.error);
     else res.status(201).json(result);
   });
+  router.post<Params>("/:id/allow-send", async (req, res) => {
+    if (process.env.BREVRA_SEND_ENABLED !== "true") {
+      res.sendStatus(403);
+      return;
+    }
+    const result = await accounts.start(
+      req.params.workspaceId,
+      req.authUser!.id,
+      req.params.id,
+      undefined,
+      "google",
+      true,
+    );
+    if (result.error) res.sendStatus(result.error);
+    else res.status(201).json(result);
+  });
   router.post<Params>(["/connect", "/:id/reconnect"], async (req, res) => {
     const result = await accounts.start(
       req.params.workspaceId,

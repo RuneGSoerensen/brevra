@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ReplyComposer } from "../conversation/ReplyComposer";
+import {
+  useSending,
+  uncertain,
+  type Sending,
+  type ReplyState,
+} from "./useSending";
 import { Sidebar } from "../../components/layout/Sidebar";
 import { MobileInboxHeader } from "../../components/layout/MobileInboxHeader";
 import { MobileNavigation } from "../../components/layout/MobileNavigation";
@@ -71,6 +78,7 @@ function Thread({
   api,
   workspace,
   revision,
+  sending,
   summary,
   saving,
   error,
@@ -78,6 +86,7 @@ function Thread({
   showAssistant,
 }: Context & {
   showAssistant: () => void;
+  sending: Sending;
   summary: Summary;
   saving: boolean;
   error?: string;
@@ -102,6 +111,12 @@ function Thread({
     true,
     revision,
   );
+  const scroll = useRef<HTMLDivElement>(null);
+  const latest = history.rows[0]?.id;
+  useEffect(() => {
+    const el = scroll.current;
+    if (el && latest) el.scrollTop = el.scrollHeight;
+  }, [latest, detail.rows]);
   const fetched = detail.rows[0];
   if (!fetched) return <PageControls page={detail} label="samtale" />;
   const row = fetched.updatedAt > summary.updatedAt ? fetched : summary;
@@ -148,8 +163,9 @@ function Thread({
           </p>
         )}
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {history.rows.map((m) => (
+      <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto p-4">
+        <PageControls page={history} label="beskeder" />
+        {[...history.rows].reverse().map((m) => (
           <article
             key={m.id}
             className={`mb-3 w-fit max-w-[90%] rounded-xl p-3 ${m.direction === "outgoing" ? "ml-auto bg-mint-soft" : "bg-panel"}`}
@@ -159,17 +175,38 @@ function Thread({
             </p>
             <p className="whitespace-pre-wrap break-words">{m.body}</p>
             <small>
-              {statuses[m.status]} · {m.sentAt ? "" : "Oprettet "}
+              {m.uncertain
+                ? uncertain
+                : m.status === "failed"
+                  ? "Afsendelse mislykkedes. Anmodningen blev afvist."
+                  : statuses[m.status]}{" "}
+              · {m.sentAt ? "" : "Oprettet "}
               {new Date(m.sentAt ?? m.createdAt).toLocaleString("da-DK")}
             </small>
+            {m.status === "failed" &&
+              m.sendRequestId &&
+              !!m.attempt &&
+              row.canSend && (
+                <button
+                  className={action}
+                  disabled={sending.busy}
+                  onClick={() =>
+                    sending.submit({
+                      sendRequestId: m.sendRequestId!,
+                      retryAttempt: m.attempt!,
+                    })
+                  }
+                >
+                  Prøv igen
+                </button>
+              )}
           </article>
         ))}
         {!history.rows.length && !history.loading && !history.error && (
           <p>Ingen beskeder endnu.</p>
         )}
-        <PageControls page={history} label="beskeder" />
       </div>
-      <footer className="border-t border-line p-4 text-sm text-muted">
+      <footer className="max-h-[42%] shrink-0 overflow-auto border-t border-line px-3 py-2 text-sm text-muted">
         <button
           type="button"
           className="mb-2 block min-h-11 w-full rounded-xl bg-primary font-semibold text-white xl:hidden"
@@ -177,13 +214,32 @@ function Thread({
         >
           Åbn AI-assistent
         </button>
-        Afsendelse er ikke tilgængelig.
+        {sending.notice && <p role="status">{sending.notice}</p>}
+        {row.canSend ? (
+          <ReplyComposer
+            draft={sending.text}
+            disabled={sending.busy}
+            hasAiDraft={false}
+            onChange={sending.change}
+            onSend={sending.manual}
+            onShowAssistant={showAssistant}
+          />
+        ) : row.needsSendPermission ? (
+          "Vælg Tillad afsendelse under Forbundne konti."
+        ) : (
+          "Afsendelse er ikke tilgængelig."
+        )}
       </footer>
     </>
   );
 }
 
-export function LiveInbox(props: Context & { edits: Map<string, EditBuffer> }) {
+type InboxContext = Context & {
+  edits: Map<string, EditBuffer>;
+  replies: Map<string, ReplyState>;
+  refreshInbox: () => void;
+};
+export function LiveInbox(props: InboxContext) {
   const [scope, setScope] = useState<InboxScope>("inbox");
   const channel = scope === "email" || scope === "linkedin" ? scope : undefined;
   // Each channel has independent pagination and pending requests.
@@ -199,6 +255,8 @@ export function LiveInbox(props: Context & { edits: Map<string, EditBuffer> }) {
 }
 
 function InboxView({
+  replies,
+  refreshInbox,
   edits,
   workspace,
   api,
@@ -206,8 +264,7 @@ function InboxView({
   channel,
   scope,
   setScope,
-}: Context & {
-  edits: Map<string, EditBuffer>;
+}: InboxContext & {
   channel?: Summary["channel"];
   scope: InboxScope;
   setScope: (scope: InboxScope) => void;
@@ -226,6 +283,13 @@ function InboxView({
   const [query, search] = useState("");
   const [filter, setFilter] = useState<InboxFilter>("all");
   const selected = list.rows.find((row) => row.id === chosen) ?? list.rows[0];
+  const sending = useSending(
+    api,
+    workspace,
+    selected?.id,
+    replies,
+    refreshInbox,
+  );
   const pending = useRef<AbortController | null>(null);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<{ id: string; message: string }>();
@@ -387,6 +451,7 @@ function InboxView({
             revision={revision}
             workspace={workspace}
             api={api}
+            sending={sending}
             summary={selected}
             saving={saving}
             save={save}
@@ -398,6 +463,7 @@ function InboxView({
         )}
       </section>
       <LiveAssistant
+        sending={sending}
         edits={edits}
         refresh={list.refreshCount}
         key={workspace + ":" + selected?.id}

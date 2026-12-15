@@ -64,6 +64,20 @@ export function parseEmail(value: unknown) {
     folders: value.folders,
     from: attendees(value.from ?? []),
     to: attendees(value.to ?? []),
+    replyTo: Array.isArray(value.reply_to)
+      ? attendees(value.reply_to)
+      : undefined,
+    safeHeaders:
+      Array.isArray(value.headers) &&
+      value.headers.every(
+        (h) =>
+          object(h) &&
+          typeof h.name === "string" &&
+          typeof h.value === "string" &&
+          !/^(list-|resent-|mailing-list|x-beenthere|precedence|auto-submitted)/i.test(
+            h.name.trim(),
+          ),
+      ),
     cc: attendees(value.cc),
     bcc: attendees(value.bcc),
   };

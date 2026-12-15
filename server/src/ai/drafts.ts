@@ -35,7 +35,7 @@ const fields = `id, conversation_id as "conversationId", based_on_message_id as 
   text, status, tone, length, version, approved_at as "approvedAt", edited_at as "editedAt",
   created_at as "generatedAt", context_hash as fingerprint`;
 
-function fingerprint(context: ReplyContext) {
+export function fingerprint(context: ReplyContext) {
   return createHash("sha256")
     .update(
       JSON.stringify([

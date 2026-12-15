@@ -13,8 +13,8 @@ export async function loadContext(
   // Reserve one slot for the latest incoming message even after many sent replies.
   const { rows } = await query(
     `WITH eligible AS (
-       SELECT m.id, m.direction, m.body, m.sent_at,
-              row_number() OVER (PARTITION BY m.direction ORDER BY m.sent_at DESC, m.id DESC) AS position
+       SELECT m.id, m.direction, m.body, m.sent_at, coalesce(m.sent_at,m.created_at) as activity,
+              row_number() OVER (PARTITION BY m.direction ORDER BY coalesce(m.sent_at,m.created_at) DESC, m.id DESC) AS position
        FROM public.messages m
        JOIN public.workspaces w ON w.id = m.workspace_id
        JOIN public.conversations c ON c.workspace_id = m.workspace_id
@@ -25,14 +25,14 @@ export async function loadContext(
            OR (a.channel = 'linkedin' AND a.provider = 'linkedin'))
          AND ((m.direction = 'incoming' AND m.status = 'received')
            OR (m.direction = 'outgoing' AND m.status = 'sent'))
-         AND m.sent_at IS NOT NULL AND m.body ~ '[^[:space:]]'
+         AND (m.sent_at IS NOT NULL OR m.status='sent') AND m.body ~ '[^[:space:]]'
      ), recent AS (
        SELECT * FROM eligible
-       ORDER BY (direction = 'incoming' AND position = 1) DESC, sent_at DESC, id DESC
+       ORDER BY (direction = 'incoming' AND position = 1) DESC, activity DESC, id DESC
        LIMIT 20
      )
      SELECT id, direction, left(regexp_replace(body, '^[[:space:]]+', ''), 2400) AS body, sent_at AS "sentAt"
-     FROM recent ORDER BY sent_at DESC, id DESC`,
+     FROM recent ORDER BY activity DESC, id DESC`,
     [workspace, owner, conversation.id, conversation.connectedAccountId],
   );
   return buildContext(conversation, rows);
@@ -99,7 +99,11 @@ export function buildContext(
     break;
   }
   return {
-    history: newestFirst.map(({id,sentAt,direction}) => [id,sentAt,direction]),
+    history: newestFirst.map(({ id, sentAt, direction }) => [
+      id,
+      sentAt,
+      direction,
+    ]),
     basedOnMessageId: basis.id,
     input: serialize(),
     channel: header.channel,
