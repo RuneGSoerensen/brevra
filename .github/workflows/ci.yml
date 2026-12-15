@@ -35,7 +35,7 @@ jobs:
       - name: Lint frontend
         run: npm run lint -w client
 
-      - name: Run inbox and AI assistant browser tests
+      - name: Run inbox, sending and AI assistant browser tests
         shell: pwsh
         run: |
           $edge = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
@@ -67,5 +67,5 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
-      - name: Test provider queue, AI context and draft transactions against PostgreSQL
+      - name: Test provider queue, AI drafts and reply dispatch transactions against PostgreSQL
         run: npm run test:gmail-queue -w server

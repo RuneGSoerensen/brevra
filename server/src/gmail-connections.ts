@@ -36,6 +36,7 @@ export function gmailConnections(
     async list(workspace: string, user: string) {
       const result = await database().query(
         `SELECT a.id,a.provider,a.display_name AS "displayName",a.status,
+$3::boolean AS "sendingEnabled", ($3 AND a.status='active' AND (a.provider='linkedin' OR a.gmail_send)) AS "canSend",
            CASE j.status WHEN 'pending' THEN 'importing' WHEN 'failed' THEN 'failed'
              ELSE 'ready' END AS sync
          FROM public.connected_accounts a
@@ -48,7 +49,7 @@ export function gmailConnections(
          WHERE w.id=$1 AND w.owner_user_id=$2
            AND (a.provider,a.channel) IN (('google','email'),('linkedin','linkedin'))
          ORDER BY a.created_at,a.id`,
-        [workspace, user],
+        [workspace, user, process.env.BREVRA_SEND_ENABLED === "true"],
       );
       return result.rows;
     },
@@ -94,6 +95,7 @@ export function gmailConnections(
       account?: string,
       retry?: string,
       selected: AccountProvider = "google",
+      upgrade = false,
     ) {
       const pool = database();
       const db = await pool.connect();
@@ -129,7 +131,7 @@ export function gmailConnections(
             `SELECT external_account_id,provider FROM public.connected_accounts
              WHERE workspace_id=$1 AND id=$2
                AND (provider,channel) IN (('google','email'),('linkedin','linkedin'))
-               AND status='reauth_required' FOR SHARE`,
+               AND ${upgrade ? "status='active' AND provider='google'" : "status='reauth_required'"} FOR SHARE`,
             [workspace, account],
           );
           if (!target.rowCount) {
@@ -140,8 +142,8 @@ export function gmailConnections(
           selected = target.rows[0].provider;
         }
         const result = await db.query(
-          `INSERT INTO public.gmail_connections(workspace_id,user_id,kind,account_id,state_hash,provider)
-           SELECT $1,$2,$3,$4,$5,$6 WHERE (
+          `INSERT INTO public.gmail_connections(workspace_id,user_id,kind,account_id,state_hash,provider,request_send)
+           SELECT $1,$2,$3,$4,$5,$6,$7 WHERE (
              SELECT count(*) FROM public.gmail_connections
              WHERE user_id=$2 AND created_at>now()-interval '10 minutes'
            ) < 5 RETURNING id,expires_at`,
@@ -152,6 +154,7 @@ export function gmailConnections(
             account,
             retry && external ? recoveryDigest(state, external) : digest(state),
             selected,
+            upgrade,
           ],
         );
         await db.query("COMMIT");
@@ -169,6 +172,8 @@ export function gmailConnections(
           session.expires_at,
           external,
           selected,
+          undefined,
+          upgrade,
         );
         return { connectionId: session.id, url };
       } catch {

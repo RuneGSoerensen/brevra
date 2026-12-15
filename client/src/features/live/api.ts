@@ -29,6 +29,8 @@ export type Summary = {
   contactId: string;
   contactDisplayName: string | null;
   connectedAccountId: string;
+  canSend?: boolean;
+  needsSendPermission?: boolean;
   channel: "email" | "linkedin";
   lastMessagePreview: string | null;
   lastMessageAt: string | null;
@@ -38,6 +40,9 @@ export type Summary = {
 export type HistoryMessage = {
   id: string;
   conversationId: string;
+  sendRequestId?: string;
+  attempt?: number;
+  uncertain?: boolean;
   direction: "incoming" | "outgoing";
   body: string;
   status: "received" | "pending" | "sent" | "failed";
@@ -48,9 +53,17 @@ export const pageSize = 25;
 export type GmailRecovery = { id: string; displayName: string };
 export type ConnectionRequest =
   | { provider: ConnectedAccount["provider"] }
+  | { upgrade: string }
   | { reconnect: string }
   | { retry: string };
+export type SendInput = { sendRequestId: string } & (
+  | { text: string }
+  | { draftId: string; version: number }
+  | { retryAttempt: number }
+);
 export type ConnectedAccount = {
+  canSend: boolean;
+  sendingEnabled: boolean;
   id: string;
   provider: "google" | "linkedin";
   displayName: string;
@@ -72,6 +85,7 @@ export type ConversationUpdate = Partial<
   Pick<Summary, "isUnread" | "isPriority" | "needsReply" | "status">
 >;
 
+export class SendRejected extends Error {}
 export class DraftConflict extends Error {}
 export type DraftChange = { version: number; text?: string };
 export type EditBuffer = { id: string; version: number; text: string };
@@ -80,7 +94,12 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
   async function request<T>(
     path: string,
     signal: AbortSignal,
-    body?: { name: string } | ConversationUpdate | AiPreferences | DraftChange,
+    body?:
+      | { name: string }
+      | ConversationUpdate
+      | AiPreferences
+      | DraftChange
+      | SendInput,
     method = "GET",
   ): Promise<T> {
     async function unauthorized(): Promise<never> {
@@ -103,6 +122,18 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
       });
     } catch {
       throw new Error("Kunne ikke kontakte Brevra. Kontrollér forbindelsen.");
+    }
+    if (path.endsWith("/send") && !response.ok && response.status !== 401) {
+      if (![403, 409, 422, 429].includes(response.status)) throw new Error();
+      throw new SendRejected(
+        response.status === 409
+          ? "Samtalen eller udkastet er ændret. Gennemgå samtalen igen og opret et nyt svar."
+          : response.status === 403
+            ? "Kontrollér afsendelsestilladelsen under Forbundne konti."
+            : response.status === 422
+              ? "Kun entydige en-til-en-samtaler understøttes."
+              : "For mange forsøg. Vent et minut.",
+      );
     }
     if (response.status === 401) return unauthorized();
     if (response.status === 409 && path.includes("/ai/"))
@@ -141,6 +172,8 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
   const page = (offset: number) => `?limit=${pageSize}&offset=${offset}`;
   const accounts = (w: string) => "/" + encodeURIComponent(w) + "/accounts";
   function connectionPath(target: ConnectionRequest) {
+    if ("upgrade" in target)
+      return "/" + encodeURIComponent(target.upgrade) + "/allow-send";
     if ("retry" in target)
       return "/connections/" + encodeURIComponent(target.retry) + "/retry";
     if ("reconnect" in target)
@@ -148,6 +181,13 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
     return target.provider === "linkedin" ? "/linkedin/connect" : "/connect";
   }
   return {
+    send: (w: string, c: string, input: SendInput, signal: AbortSignal) =>
+      request<{ status: "pending" | "sent" | "failed"; uncertain?: boolean }>(
+        detail(w, c) + "/send",
+        signal,
+        input,
+        "POST",
+      ),
     draft: (w: string, c: string, signal: AbortSignal) =>
       request<ReplySuggestion | null>(detail(w, c) + "/ai/draft", signal),
     changeDraft: (
@@ -220,7 +260,7 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
       request<Summary>(detail(w, c), signal),
     messages: (w: string, c: string, offset: number, signal: AbortSignal) =>
       request<HistoryMessage[]>(
-        detail(w, c) + "/messages" + page(offset),
+        detail(w, c) + "/messages" + page(offset) + "&newest=true",
         signal,
       ),
   };

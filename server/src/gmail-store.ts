@@ -153,13 +153,21 @@ export async function persistThread(
     }
     for (const msg of thread.messages) {
       const prior = await db.query(
-        `SELECT conversation_id FROM public.messages WHERE workspace_id=$1
+        `SELECT conversation_id,send_request_id,sent_at FROM public.messages WHERE workspace_id=$1
         AND connected_account_id=$2 AND external_message_id=$3`,
         [...scope, msg.id],
       );
       if (prior.rowCount) {
         if (prior.rows[0].conversation_id !== conversationId)
           throw Error("Message identity conflict.");
+        if (apply && prior.rows[0].send_request_id) {
+          if (!msg.outgoing) throw Error("Message direction conflict.");
+          if (!prior.rows[0].sent_at)
+            await db.query(
+              "UPDATE public.messages SET sent_at=$4 WHERE workspace_id=$1 AND connected_account_id=$2 AND external_message_id=$3 AND status='sent'",
+              [...scope, msg.id, msg.date],
+            );
+        }
         counts.messages.existing++;
       } else if (apply) {
         await db.query(

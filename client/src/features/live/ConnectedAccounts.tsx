@@ -276,6 +276,25 @@ export function ConnectedAccounts({
                   {labels[row.status]}
                   {row.status === "active" && " · " + syncLabels[row.sync]}
                 </p>
+                {row.canSend && <p>Afsendelse tilladt</p>}
+                {row.sendingEnabled &&
+                  row.provider === "google" &&
+                  row.status === "active" &&
+                  !row.canSend && (
+                    <>
+                      <p>
+                        Gmail kræver ekstra adgang for at sende svar. Du
+                        beholder læseadgang.
+                      </p>
+                      <button
+                        disabled={busy}
+                        className={secondary}
+                        onClick={() => void connect({ upgrade: row.id })}
+                      >
+                        Tillad afsendelse
+                      </button>
+                    </>
+                  )}
                 {row.status === "reauth_required" && (
                   <button
                     disabled={busy}

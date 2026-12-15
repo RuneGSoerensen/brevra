@@ -13,6 +13,7 @@ import {
 } from "./api";
 
 type Props = {
+  sending: import("./useSending").Sending;
   edits: Map<string, EditBuffer>;
   refresh: number;
   api: InboxApi;
@@ -23,6 +24,7 @@ type Props = {
 };
 
 export function LiveAssistant({
+  sending,
   api,
   edits,
   refresh,
@@ -51,7 +53,7 @@ export function LiveAssistant({
   const read = useRef<AbortController | null>(null);
   const restoredId = useRef<string | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
-  const loading = !!action;
+  const loading = !!action || !!sending.busy;
   const changed =
     buffer && (buffer.id !== reply?.id || buffer.version !== reply?.version);
   const dirty = buffer && (changed || buffer.text !== reply?.text);
@@ -210,6 +212,7 @@ export function LiveAssistant({
             {reply === undefined && !error && (
               <p role="status">Henter udkast…</p>
             )}
+            {sending.notice && <p role="status">{sending.notice}</p>}
             {reply?.outdated && (
               <p
                 role="alert"
@@ -336,6 +339,23 @@ export function LiveAssistant({
                 >
                   Rediger svar
                 </button>
+                {reply.status === "approved" &&
+                  conversation.canSend &&
+                  !reply.outdated && (
+                    <button
+                      className={button + " bg-mint-soft text-primary"}
+                      disabled={loading || conflict}
+                      onClick={() =>
+                        sending.submit({
+                          draftId: reply.id,
+                          version: reply.version,
+                          sendRequestId: reply.id,
+                        })
+                      }
+                    >
+                      Send godkendt svar
+                    </button>
+                  )}
                 {reply.status === "available" && (
                   <button
                     className={button}
@@ -354,7 +374,7 @@ export function LiveAssistant({
                 </button>
               </div>
             )}
-            {loading && action !== "generate" && (
+            {action && action !== "generate" && (
               <p role="status">Gemmer udkast…</p>
             )}
             {conflict && (

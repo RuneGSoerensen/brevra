@@ -39,6 +39,8 @@ function record(value: unknown): value is Record<string, unknown> {
 export class UnipileError extends Error {}
 export class InvalidMailbox extends UnipileError {}
 
+export class Refused extends UnipileError {}
+const sendScope = "https://www.googleapis.com/auth/gmail.send";
 const readScope = "https://www.googleapis.com/auth/gmail.readonly";
 
 export function callbackOrigin(value: string | undefined, local = false) {
@@ -142,7 +144,27 @@ export function createUnipileClient(
         signal: combined,
       });
       if (!response.ok) {
-        await response.body?.cancel();
+        if (
+          body &&
+          url.pathname.endsWith("/send") &&
+          [400, 401, 403, 429].includes(response.status)
+        ) {
+          const e: unknown = await response.json();
+          if (
+            record(e) &&
+            e.object === "Error" &&
+            typeof e.type === "string" &&
+            e.status === response.status &&
+            [
+              "400:api/invalid_parameters",
+              "401:api/missing_authorization",
+              "401:api/expired_authorization",
+              "403:api/insufficient_permissions",
+              "429:api/too_many_requests",
+            ].includes(response.status + ":" + e.type)
+          )
+            throw new Refused();
+        } else await response.body?.cancel();
         throw httpError(response.status);
       }
       return await response.json();
@@ -212,11 +234,58 @@ export function createUnipileClient(
             : gmail === "running" && (raw.oauth_scope === undefined || readable)
               ? "active"
               : "ineligible";
-    return { mailbox: raw.name.trim().toLowerCase(), status };
+    return {
+      mailbox: raw.name.trim().toLowerCase(),
+      status,
+      ...(readable && grants.includes(sendScope) && { canSend: true }),
+    };
   }
 
   return {
     gmailAccount,
+    async sendEmail(
+      account: string,
+      to: string,
+      reference: string,
+      subject: string,
+      text: string,
+    ) {
+      const raw = await requestJson(
+        new URL(base + "/" + accountPath(account) + "/emails/send"),
+        undefined,
+        {
+          to: [{ email: to }],
+          reply_to_provider_id: reference,
+          subject,
+          plain_text: text,
+        },
+      );
+      if (!record(raw) || raw.object !== "EmailSent" || !identifier(raw.id))
+        throw new UnipileError();
+      return raw.id;
+    },
+    async sendLinkedIn(account: string, chat: string, text: string) {
+      if (!identifier(chat)) throw new UnipileError();
+      const raw = await requestJson(
+        new URL(
+          base +
+            "/" +
+            accountPath(account) +
+            "/chats/" +
+            encodeURIComponent(chat) +
+            "/messages/send",
+        ),
+        undefined,
+        { text },
+      );
+      if (
+        !record(raw) ||
+        raw.object !== "MessageSent" ||
+        !identifier(raw.message_id)
+      )
+        throw new UnipileError();
+      return raw.message_id;
+    },
     linkedin: linkedInSource(
       async (id) => {
         const url = new URL(base + "/accounts/" + accountPath(id));
@@ -235,6 +304,7 @@ export function createUnipileClient(
       accountId?: string,
       provider: AccountProvider = "google",
       signal?: AbortSignal,
+      upgrade = false,
     ) {
       const redirect =
         callbackOrigin(env.UNIPILE_CALLBACK_ORIGIN) +
@@ -253,7 +323,16 @@ export function createUnipileClient(
                   allow_product_selection: false,
                 },
               }
-            : { google: { oauth_scope: ["openid", "email", readScope] } },
+            : {
+                google: {
+                  oauth_scope: [
+                    "openid",
+                    "email",
+                    readScope,
+                    ...(upgrade ? [sendScope] : []),
+                  ],
+                },
+              },
         ...(accountId === undefined
           ? { providers: [provider] }
           : { account_id: accountPath(accountId) }),

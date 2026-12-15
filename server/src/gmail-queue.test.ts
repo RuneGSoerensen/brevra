@@ -15,6 +15,10 @@ import { loadContext } from "./ai/context.js";
 import { draftStore } from "./ai/drafts.js";
 import { aiRoute } from "./ai/route.js";
 
+import { sending } from "./send.js";
+import { persistThread } from "./gmail-store.js";
+import { randomUUID } from "node:crypto";
+
 // Explicitly uses a fresh loopback-only fixture. Never load the application's .env.
 async function fixture(
   run: (pool: Pool, owner: string, workspace: string) => Promise<void>,
@@ -45,6 +49,7 @@ async function fixture(
       "20261214120000_gmail_connections",
       "20261214160000_linkedin_integration",
       "20261214210000_persistent_ai_drafts",
+      "20261215120000_message_sending",
     ]) {
       await pool.query(
         await readFile(
@@ -123,6 +128,504 @@ async function draftFixture(pool: Pool, owner: string, workspace: string) {
   }
   return { query, gmail, linkedin, other, otherWorkspace, add };
 }
+
+test("Gmail send consent requires a matching signed reconnect and both grants", () =>
+  fixture(async (pool, owner, workspace) => {
+    const { gmail, linkedin } = await draftFixture(pool, owner, workspace);
+    await pool.query(
+      "UPDATE connected_accounts SET external_account_id='acc_mail',display_name='owner@example.test' WHERE id=$1",
+      [gmail.connectedAccountId],
+    );
+    let state = "",
+      grant = false;
+    const requests: unknown[] = [];
+    const client = createUnipileClient(
+      {
+        UNIPILE_API_KEY: "fixture",
+        UNIPILE_BASE_URL: "https://api.unipile.com/v2",
+        UNIPILE_CALLBACK_ORIGIN: "https://callback.example.test",
+        BREVRA_FRONTEND_ORIGIN: "https://app.example.test",
+      },
+      async (url, init) => {
+        if (String(url).endsWith("/auth/link")) {
+          const body = JSON.parse(String(init?.body));
+          state = body.state;
+          requests.push([body.account_id, body.config.google.oauth_scope]);
+          return Response.json({
+            object: "HostedAuthLink",
+            link: "https://auth.unipile.com/test",
+          });
+        }
+        return Response.json({
+          object: "Account",
+          provider: "google",
+          id: "acc_mail",
+          status: "running",
+          is_locked: false,
+          name: "owner@example.test",
+          metadata: {},
+          oauth_scope:
+            "https://www.googleapis.com/auth/gmail.readonly" +
+            (grant ? ",https://www.googleapis.com/auth/gmail.send" : ""),
+        });
+      },
+    );
+    const accounts = gmailConnections(
+      () => pool,
+      () => client,
+    );
+    const start = (account: string) =>
+      accounts.start(workspace, owner, account, undefined, "google", true);
+    assert.equal((await start(linkedin.connectedAccountId)).error, 404);
+    for (grant of [false, true]) {
+      const session = await start(gmail.connectedAccountId);
+      assert(session.connectionId);
+      assert.deepEqual(requests.at(-1), [
+        "acc_mail",
+        [
+          "openid",
+          "email",
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+        ],
+      ]);
+      const event = {
+        type: "reconnect" as const,
+        account: "acc_mail",
+        id: "evt_" + grant,
+        state,
+      };
+      await enqueueAccount({ ...event, account: "acc_other" }, pool);
+      assert.equal(await processNext(pool, client), false);
+      await enqueueAccount(event, pool);
+      await enqueueAccount({ ...event, id: "evt_replayed" }, pool);
+      assert.equal(await processNext(pool, client), true);
+      assert.equal(
+        (await accounts.status(workspace, owner, session.connectionId)).status,
+        grant ? "connected" : "failed",
+      );
+      assert.deepEqual(
+        (
+          await pool.query(
+            "SELECT gmail_send,status FROM connected_accounts WHERE id=$1",
+            [gmail.connectedAccountId],
+          )
+        ).rows,
+        [{ gmail_send: grant, status: "active" }],
+      );
+    }
+  }));
+
+test("dispatch authorizes, claims once, reconciles both event orders and never repeats uncertain requests", () =>
+  fixture(async (pool, owner, workspace) => {
+    const { query, gmail, linkedin, otherWorkspace, add } = await draftFixture(
+      pool,
+      owner,
+      workspace,
+    );
+    const peer = "peer@example.test",
+      mailbox = "owner@example.test";
+    const source = await add(gmail, "question", "received");
+    await add(linkedin, "question", "received");
+    await pool.query(
+      "UPDATE messages SET external_message_id='original' WHERE id=$1",
+      [source],
+    );
+    await pool.query(
+      "UPDATE connected_accounts SET external_account_id='acc_mail',display_name=$2 WHERE id=$1",
+      [gmail.connectedAccountId, mailbox],
+    );
+    await pool.query(
+      "UPDATE connected_accounts SET external_account_id='acc_li' WHERE id=$1",
+      [linkedin.connectedAccountId],
+    );
+    await pool.query("UPDATE contacts SET external_contact_id=$1 WHERE id=$2", [
+      peer,
+      gmail.contactId,
+    ]);
+    let enabled = false,
+      grant = false,
+      group = false,
+      ambiguous = false;
+    let mode = "ok",
+      reads = 0;
+    const sends: { path: string; body: unknown }[] = [];
+    const imported = async (id: string) => {
+      const db = await pool.connect();
+      try {
+        await persistThread(
+          db,
+          workspace,
+          "acc_mail",
+          {
+            provider: "google",
+            id: "thread",
+            messages: [
+              {
+                id,
+                contact: { id: peer },
+                subject: "topic",
+                body: "normalized",
+                outgoing: true,
+                unread: false,
+                date: "2026-01-03T00:00:00Z",
+              },
+            ],
+          },
+          true,
+          new Set(),
+        );
+      } finally {
+        db.release();
+      }
+    };
+    let interleave: (() => Promise<void>) | undefined;
+    const client = createUnipileClient(
+      {
+        UNIPILE_API_KEY: "fixture",
+        UNIPILE_BASE_URL: "https://api.unipile.com/v2",
+      },
+      async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (init?.method === "POST") {
+          sends.push({ path, body: JSON.parse(String(init.body)) });
+          const id = "sent" + sends.length;
+          if (mode === "race") await imported(id);
+          if (mode === "refuse")
+            return Response.json(
+              { object: "Error", type: "api/too_many_requests", status: 429 },
+              { status: 429 },
+            );
+          if (mode === "network") throw Error();
+          if (mode === "timeout")
+            return Response.json({ type: "provider/timeout" }, { status: 504 });
+          if (mode === "malformed")
+            return Response.json({ object: "EmailSent", id: "" });
+          return Response.json(
+            path.includes("acc_li")
+              ? { object: "MessageSent", message_id: id }
+              : { object: "EmailSent", id, message_id: "header" },
+          );
+        }
+        reads++;
+        if (path.includes("/accounts/")) {
+          const li = path.endsWith("acc_li");
+          return Response.json({
+            object: "Account",
+            id: li ? "acc_li" : "acc_mail",
+            provider: li ? "linkedin" : "google",
+            is_locked: false,
+            status: "running",
+            user_id: "self",
+            name: mailbox,
+            metadata: {
+              products_connection_status: li
+                ? { classic: "running" }
+                : { gmail: "running" },
+            },
+            oauth_scope:
+              "https://www.googleapis.com/auth/gmail.readonly" +
+              (grant ? ",https://www.googleapis.com/auth/gmail.send" : ""),
+          });
+        }
+        if (path.includes("/chats/"))
+          return Response.json({
+            object: "Chat",
+            id: "thread",
+            provider: "linkedin",
+            type: "1to1",
+            is_group: group,
+            is_channel: false,
+            is_1to1: true,
+            user: { type: "individual", id: "peer" },
+          });
+        await interleave?.();
+        return Response.json({
+          object: "Thread",
+          id: "thread",
+          emails: [
+            {
+              object: "Email",
+              id: "original",
+              thread_id: "thread",
+              from: [{ email: peer }],
+              to: [{ email: mailbox }],
+              cc: ambiguous ? [{ email: "other@example.test" }] : [],
+              bcc: [],
+              reply_to: [],
+              headers: [],
+              subject: "topic",
+              folders: ["INBOX"],
+              body_plain: "question",
+              snippet: "",
+              date: "2026-01-01T00:01:00Z",
+              is_unread: false,
+            },
+          ],
+        });
+      },
+    );
+    const app = createApp(
+      async (token) => ({ id: token, email: null }),
+      workspaceStore(query),
+      conversationStore(query),
+      undefined,
+      undefined,
+      undefined,
+      sending(
+        () => pool,
+        () => client,
+        () => enabled,
+      ),
+    );
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      assert(address && typeof address !== "string");
+      const port = address.port;
+      async function post(
+        body: unknown,
+        status = 200,
+        c = gmail.id,
+        w = workspace,
+        user = owner,
+      ) {
+        const res = await fetch(
+          "http://127.0.0.1:" +
+            port +
+            "/api/workspaces/" +
+            w +
+            "/conversations/" +
+            c +
+            "/send",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(user ? { authorization: "Bearer " + user } : {}),
+            },
+            body: JSON.stringify(body),
+          },
+        );
+        assert.equal(
+          res.status,
+          status,
+          JSON.stringify(body) + " expected " + status + " got " + res.status,
+        );
+        return res.ok ? res.json() : null;
+      }
+      const manual = () => ({ sendRequestId: randomUUID(), text: "same" });
+      await post(manual(), 403);
+      enabled = true;
+      await post(manual(), 401, gmail.id, workspace, "");
+      await post(manual(), 404, gmail.id, workspace, randomUUID());
+      await post(manual(), 404, gmail.id, otherWorkspace);
+      await post(manual(), 404, randomUUID());
+      for (const patch of [
+        { recipient: peer },
+        { provider: "google" },
+        { text: " " },
+        { text: "x".repeat(4001) },
+      ])
+        await post({ ...manual(), ...patch }, 400);
+      await post(manual(), 403);
+      assert.equal(reads, 0);
+      await pool.query(
+        "UPDATE connected_accounts SET status='paused' WHERE id=$1",
+        [linkedin.connectedAccountId],
+      );
+      await post(manual(), 403, linkedin.id);
+      await pool.query(
+        "UPDATE connected_accounts SET status='active' WHERE id=$1",
+        [linkedin.connectedAccountId],
+      );
+      await pool.query(
+        "UPDATE connected_accounts SET gmail_send=true WHERE id=$1",
+        [gmail.connectedAccountId],
+      );
+      await post(manual(), 403);
+      grant = true;
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT gmail_send FROM connected_accounts WHERE id=$1",
+            [gmail.connectedAccountId],
+          )
+        ).rows[0].gmail_send,
+        false,
+      );
+      await pool.query(
+        "UPDATE connected_accounts SET gmail_send=true WHERE id=$1",
+        [gmail.connectedAccountId],
+      );
+      ambiguous = true;
+      await post(manual(), 422);
+      ambiguous = false;
+      group = true;
+      await post(manual(), 422, linkedin.id);
+      group = false;
+      const store = draftStore(() => pool),
+        scope = { workspace, owner, conversation: gmail.id };
+      const context = await loadContext(workspace, owner, gmail, query);
+      assert(context);
+      const draft = await store(scope, {
+        kind: "replace",
+        context,
+        text: " exact approved ",
+        preferences: { tone: "friendly", length: "short" },
+      });
+      assert(draft);
+      const intent = {
+        sendRequestId: randomUUID(),
+        draftId: draft.id,
+        version: draft.version,
+      };
+      await post(intent, 409);
+      await post(intent, 404, linkedin.id);
+      const approved = await store(scope, { kind: "approve", expected: draft });
+      assert(approved);
+      await post(intent, 409);
+      intent.version = approved.version;
+      await post({ ...intent, text: "replacement" }, 400);
+      assert.equal(sends.length, 0);
+      mode = "race";
+      await Promise.all([post(intent), post(intent)]);
+      assert.equal((await post(intent)).status, "sent");
+      await post({ ...intent, sendRequestId: randomUUID() }, 409);
+      assert.equal(sends.length, 1);
+      assert.deepEqual(sends[0], {
+        path: "/v2/acc_mail/emails/send",
+        body: {
+          plain_text: draft.text,
+          to: [{ email: peer }],
+          reply_to_provider_id: "original",
+          subject: "topic",
+        },
+      });
+      const {
+        rows: [record],
+      } = await pool.query(
+        "SELECT * FROM messages WHERE external_message_id='sent1'",
+      );
+      assert.equal(record.body, draft.text);
+      assert.equal(record.ai_draft_id, draft.id);
+      assert.equal(record.recipient_address, peer);
+      assert(record.approved_at && record.sent_at);
+      mode = "refuse";
+      const request = manual();
+      assert.equal((await post(request)).status, "failed");
+      await post({ ...request, text: "changed" }, 409);
+      mode = "ok";
+      const retry = { sendRequestId: request.sendRequestId, retryAttempt: 1 };
+      await Promise.all([post(retry), post(retry)]);
+      assert.equal(sends.length, 3);
+      await imported("sent3");
+      await imported("sent3");
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT * FROM messages WHERE external_message_id='sent3' AND sent_at IS NOT NULL AND body='same'",
+          )
+        ).rowCount,
+        1,
+      );
+      await post(manual(), 200, linkedin.id);
+      assert.deepEqual(sends.at(-1), {
+        path: "/v2/acc_li/chats/thread/messages/send",
+        body: { text: "same" },
+      });
+      for (mode of ["network", "timeout", "malformed", "db"]) {
+        if (mode === "db")
+          await pool.query(
+            "ALTER TABLE messages ADD CONSTRAINT injected CHECK(external_message_id<>'sent8')",
+          );
+        const op = manual();
+        const n: number = sends.length;
+        assert.equal((await post(op)).uncertain, true);
+        await post(op);
+        await post({ sendRequestId: op.sendRequestId, retryAttempt: 1 });
+        assert.equal(sends.length, n + 1);
+      }
+      mode = "ok";
+      const interrupted = manual();
+      await pool.query(
+        `INSERT INTO messages(workspace_id,conversation_id,connected_account_id,send_request_id,body,recipient_address,direction,status,approved_at,send_started_at)
+VALUES($1,$2,$3,$4,$5,$6,'outgoing','pending',now(),now()-interval '2 minutes')`,
+        [
+          workspace,
+          gmail.id,
+          gmail.connectedAccountId,
+          interrupted.sendRequestId,
+          interrupted.text,
+          peer,
+        ],
+      );
+      assert.equal((await post(interrupted)).uncertain, true);
+      const beforeRetry = await loadContext(workspace, owner, gmail, query);
+      assert(beforeRetry);
+      const suggestion = await store(scope, {
+        kind: "replace",
+        context: beforeRetry,
+        text: "persisted",
+        preferences: { tone: "friendly", length: "short" },
+      });
+      assert(suggestion);
+      const authorized = await store(scope, {
+        kind: "approve",
+        expected: suggestion,
+      });
+      assert(authorized);
+      const sendRequestId = randomUUID();
+      mode = "refuse";
+      assert.equal(
+        (
+          await post({
+            sendRequestId,
+            draftId: authorized.id,
+            version: authorized.version,
+          })
+        ).status,
+        "failed",
+      );
+      assert.equal(await store(scope, { kind: "read" }), null);
+      mode = "ok";
+      assert.equal(
+        (await post({ sendRequestId, retryAttempt: 1 })).status,
+        "sent",
+      );
+      assert.deepEqual(sends[8], sends[9]);
+      const current = await loadContext(workspace, owner, gmail, query);
+      assert(current);
+      const fresh = await store(scope, {
+        kind: "replace",
+        context: current,
+        text: "another",
+        preferences: { tone: "friendly", length: "short" },
+      });
+      assert(fresh);
+      const ready = await store(scope, { kind: "approve", expected: fresh });
+      assert(ready);
+      const attempt = {
+        sendRequestId: randomUUID(),
+        draftId: ready.id,
+        version: ready.version,
+      };
+      interleave = async () => {
+        await store(scope, { kind: "edit", expected: ready, text: "changed" });
+      };
+      await post(attempt, 409);
+      const edited = await store(scope, { kind: "read" });
+      assert(edited);
+      const again = await store(scope, { kind: "approve", expected: edited });
+      assert(again);
+      await add(gmail, "new", "received", 4000);
+      await post({ ...attempt, version: again.version }, 409);
+      assert.equal(sends.length, 10);
+    } finally {
+      server.close();
+    }
+  }));
 
 test("persistent drafts, authorization, conflicts, freshness and dispatch association", () =>
   fixture(async (pool, owner, workspace) => {
@@ -1053,6 +1556,8 @@ test("workspace routes, one-time verification, bounded imports and lifecycle iso
       assert.deepEqual(first, {
         id: first.id,
         displayName: "acc_a@example.test",
+        sendingEnabled: false,
+        canSend: false,
         provider: "google",
         status: "active",
         sync: "importing",

@@ -24,6 +24,9 @@ export function WorkspaceInbox({
   const list = usePages(load, false);
   const storageKey = "brevra.workspace." + userId;
   const [revision, setRevision] = useState(0);
+  const [replies] = useState(
+    () => new Map<string, import("./useSending").ReplyState>(),
+  );
   const [edits] = useState(() => new Map<string, EditBuffer>());
   const imported = useCallback(() => setRevision((value) => value + 1), []);
   const [preferred, setPreferred] = useState(() => {
@@ -154,6 +157,8 @@ export function WorkspaceInbox({
         />
       </div>
       <LiveInbox
+        replies={replies}
+        refreshInbox={imported}
         edits={edits}
         key={workspace.id}
         workspace={workspace.id}

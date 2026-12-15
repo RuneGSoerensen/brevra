@@ -6,6 +6,7 @@ const selectConversation = `
          c.is_priority AS "isPriority", c.needs_reply AS "needsReply",
          t.id AS "contactId", t.display_name AS "contactDisplayName",
          a.id AS "connectedAccountId", a.channel,
+         a.status='active' AND (a.provider='linkedin' OR a.gmail_send) AS eligible, a.status='active' AND a.provider='google' AND NOT a.gmail_send AS upgrade,
          substr(m.body, 1, 160) AS "lastMessagePreview",
          coalesce(m.sent_at, m.created_at) AS "lastMessageAt",
          c.created_at AS "createdAt", c.updated_at AS "updatedAt"
@@ -16,7 +17,7 @@ const selectConversation = `
   LEFT JOIN public.messages m ON m.workspace_id = c.workspace_id AND m.conversation_id = c.id
     AND m.id = (
       SELECT latest.id FROM public.messages latest
-      WHERE latest.workspace_id = c.workspace_id AND latest.conversation_id = c.id
+      WHERE latest.workspace_id = c.workspace_id AND latest.conversation_id = c.id AND latest.status IN ('sent','received')
       ORDER BY coalesce(latest.sent_at, latest.created_at) DESC, latest.id DESC LIMIT 1
     )
   WHERE c.workspace_id = $1 AND w.owner_user_id = $2`;
@@ -52,6 +53,18 @@ type Query = (
   values: (string | number | boolean)[],
 ) => Promise<{ rows: Conversation[] }>;
 
+function capability(
+  row: Conversation & { eligible?: boolean; upgrade?: boolean },
+) {
+  const { eligible, upgrade, ...rest } = row;
+  if (eligible === undefined) return rest;
+  const enabled = process.env.BREVRA_SEND_ENABLED === "true";
+  return {
+    ...rest,
+    canSend: enabled && eligible,
+    needsSendPermission: enabled && upgrade,
+  };
+}
 export function conversationStore(
   query: Query = (sql, values) => getDatabasePool().query(sql, values),
 ) {
@@ -100,7 +113,7 @@ export function conversationStore(
           ...(channel ? [channel] : []),
         ],
       );
-      return rows;
+      return rows.map(capability);
     },
     async find(workspaceId: string, ownerId: string, conversationId: string) {
       const { rows } = await query(`${selectConversation} AND c.id = $3`, [
@@ -108,7 +121,7 @@ export function conversationStore(
         ownerId,
         conversationId,
       ]);
-      return rows[0] ?? null;
+      return rows[0] ? capability(rows[0]) : null;
     },
   };
 }

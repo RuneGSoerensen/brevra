@@ -1,6 +1,7 @@
 import { DesignIcon } from "../../components/ui/DesignIcon";
 
 type Props = {
+  disabled?: boolean;
   draft: string;
   hasAiDraft: boolean;
   onChange: (draft: string) => void;
@@ -9,6 +10,7 @@ type Props = {
 };
 
 export function ReplyComposer({
+  disabled,
   draft,
   hasAiDraft,
   onChange,
@@ -38,6 +40,8 @@ export function ReplyComposer({
       <div className="flex gap-2 rounded-[12px] border border-line bg-panel p-[11px] shadow-card focus-within:ring-2 focus-within:ring-primary xl:bg-white">
         <textarea
           id="manual-reply"
+          disabled={disabled}
+          maxLength={4000}
           value={draft}
           onChange={(event) => onChange(event.target.value)}
           rows={2}
@@ -47,7 +51,7 @@ export function ReplyComposer({
         />
         <button
           type="submit"
-          disabled={!draft.trim()}
+          disabled={disabled || !draft.trim()}
           aria-label="Send svar"
           title="Send beskeden"
           className="flex size-11 shrink-0 items-start justify-center self-end rounded-lg disabled:opacity-50"
