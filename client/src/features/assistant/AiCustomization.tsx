@@ -1,51 +1,6 @@
-import type { ReactNode } from "react";
-import type {
-  AiDraft,
-  AiDraftCommand,
-  AiTone,
-  AiLength,
-  AiPreferences,
-} from "../../types/ai";
+import type { AiLength, AiPreferences, AiTone } from "../../types/ai";
 import { DesignIcon } from "../../components/ui/DesignIcon";
 import { toneLabels, lengthLabels } from "./aiDraftUtils";
-
-export function AiCustomization({
-  draft,
-  onCommand,
-}: {
-  draft: AiDraft;
-  onCommand: (command: AiDraftCommand) => void;
-}) {
-  const pending =
-    draft.preferences.tone !== draft.appliedPreferences.tone ||
-    draft.preferences.length !== draft.appliedPreferences.length;
-  const available = draft.status === "available";
-  return (
-    <ReplyPreferences
-      preferences={draft.preferences}
-      open={draft.customizationOpen}
-      pending={pending}
-      disabled={!available}
-      onToggle={() => onCommand({ type: "aiToggleCustomization" })}
-      onChange={(preferences) =>
-        onCommand({ type: "aiSetPreferences", preferences })
-      }
-    >
-      <p className="text-[11px] leading-4 text-muted">
-        Lokal skabelon · Ingen AI-generering. Anvendelse erstatter teksten i
-        forslaget, også dine gemte redigeringer.
-      </p>
-      <button
-        type="button"
-        disabled={!available || (!pending && draft.origin !== "edited")}
-        onClick={() => onCommand({ type: "aiApplyPreferences" })}
-        className="min-h-10 w-full rounded-[9px] border border-line bg-panel px-3 py-2 text-[12px] font-semibold text-primary disabled:opacity-40"
-      >
-        Anvend mock-tilpasning
-      </button>
-    </ReplyPreferences>
-  );
-}
 
 export function ReplyPreferences({
   preferences,
@@ -54,7 +9,6 @@ export function ReplyPreferences({
   disabled,
   onToggle,
   onChange,
-  children,
 }: {
   preferences: AiPreferences;
   open: boolean;
@@ -62,7 +16,6 @@ export function ReplyPreferences({
   disabled: boolean;
   onToggle: () => void;
   onChange: (value: AiPreferences) => void;
-  children?: ReactNode;
 }) {
   return (
     <div className="shrink-0 rounded-[13px] border border-line bg-white shadow-card">
@@ -128,7 +81,6 @@ export function ReplyPreferences({
               ))}
             </div>
           </fieldset>
-          {children}
         </div>
       )}
     </div>

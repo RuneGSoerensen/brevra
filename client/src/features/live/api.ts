@@ -129,7 +129,7 @@ export function inboxApi(token: string, onUnauthorized: () => void) {
         response.status === 409
           ? "Samtalen eller udkastet er ændret. Gennemgå samtalen igen og opret et nyt svar."
           : response.status === 403
-            ? "Kontrollér afsendelsestilladelsen under Forbundne konti."
+            ? "Kontrollér afsendelsestilladelsen under Indstillinger > Forbundne konti."
             : response.status === 422
               ? "Kun entydige en-til-en-samtaler understøttes."
               : "For mange forsøg. Vent et minut.",

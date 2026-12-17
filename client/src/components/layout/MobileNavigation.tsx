@@ -2,11 +2,12 @@ import { DesignIcon } from "../ui/DesignIcon";
 import type { WorkspaceView } from "./navigation";
 
 type Props = {
+  onSettings: () => void;
   view: WorkspaceView;
   onViewChange: (view: WorkspaceView) => void;
 };
 
-export function MobileNavigation({ view, onViewChange }: Props) {
+export function MobileNavigation({ view, onViewChange, onSettings }: Props) {
   return (
     <nav
       aria-label="Primær navigation"
@@ -32,8 +33,8 @@ export function MobileNavigation({ view, onViewChange }: Props) {
       </button>
       <button
         type="button"
-        disabled
-        aria-label="Indstillinger (kommer senere)"
+        onClick={onSettings}
+        aria-haspopup="dialog"
         className="flex h-[57px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] leading-4"
       >
         <DesignIcon name="mobileSettingsBottom" />

@@ -8,11 +8,14 @@ export function WorkspaceInbox({
   userId,
   token,
   onUnauthorized,
+  logoutControl,
 }: {
   userId: string;
   token: string;
   onUnauthorized: () => void;
+  logoutControl: React.ReactNode;
 }) {
+  const settings = useRef<{ open: () => void }>(null);
   const api = useMemo(
     () => inboxApi(token, onUnauthorized),
     [token, onUnauthorized],
@@ -88,15 +91,17 @@ export function WorkspaceInbox({
 
   if (list.loading)
     return (
-      <p role="status" className="p-5">
-        Henter arbejdsområder…
-      </p>
+      <div className="p-5">
+        <p role="status">Henter arbejdsområder…</p>
+        {logoutControl}
+      </div>
     );
   if (list.error)
     return (
       <div className="p-5">
         <p role="alert">{list.error}</p>
         <button onClick={list.retry}>Prøv igen</button>
+        {logoutControl}
       </div>
     );
   if (!workspace)
@@ -125,42 +130,49 @@ export function WorkspaceInbox({
         >
           {creating ? "Opretter…" : "Opret arbejdsområde"}
         </button>
+        {logoutControl}
       </form>
     );
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line bg-white px-4 py-1 text-sm">
-        {list.rows.length > 1 ? (
-          <label className="max-w-full">
-            Arbejdsområde{" "}
-            <select
-              className="max-w-full"
-              value={workspace.id}
-              onChange={(e) => select(e.target.value)}
-            >
-              {list.rows.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <span className="truncate">{workspace.name}</span>
-        )}
-        <ConnectedAccounts
-          key={workspace.id}
-          workspace={workspace.id}
-          userId={userId}
-          api={api}
-          onImported={imported}
-        />
-      </div>
+    <div key={workspace.id} className="flex h-dvh flex-col overflow-hidden">
+      <ConnectedAccounts
+        settingsRef={settings}
+        workspace={workspace.id}
+        userId={userId}
+        api={api}
+        onImported={imported}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
+          {list.rows.length > 1 ? (
+            <label className="grid min-w-0 flex-1 gap-1 font-semibold">
+              Arbejdsområde
+              <select
+                className="min-w-0 rounded-lg border border-line p-2 font-normal"
+                value={workspace.id}
+                onChange={(e) => select(e.target.value)}
+              >
+                {list.rows.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="min-w-0 flex-1 break-words">
+              <strong className="block">Arbejdsområde</strong>
+              {workspace.name}
+            </p>
+          )}
+          <div className="xl:hidden">{logoutControl}</div>
+        </div>
+      </ConnectedAccounts>
       <LiveInbox
+        onSettings={() => settings.current?.open()}
+        logoutControl={logoutControl}
         replies={replies}
         refreshInbox={imported}
         edits={edits}
-        key={workspace.id}
         workspace={workspace.id}
         api={api}
         revision={revision}

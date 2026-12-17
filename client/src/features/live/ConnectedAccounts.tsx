@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import type {
   ConnectionRequest,
   ConnectionStatus,
@@ -34,12 +34,16 @@ const secondary =
 type Outcome = ConnectionStatus | "duplicate" | "cancelled";
 
 export function ConnectedAccounts({
+  settingsRef,
+  children,
   workspace,
   userId,
   api,
   onImported,
   navigate = (url) => window.location.assign(url),
 }: {
+  settingsRef: React.Ref<{ open: () => void }>;
+  children?: React.ReactNode;
   workspace: string;
   userId: string;
   api: InboxApi;
@@ -56,6 +60,12 @@ export function ConnectedAccounts({
       )?.[1],
   );
   const [request, reload] = useState(returned ? 1 : 0);
+  useImperativeHandle(settingsRef, () => ({
+    open() {
+      dialog.current?.showModal();
+      reload((n) => n + 1);
+    },
+  }), []);
   const [rows, setRows] = useState<ConnectedAccount[]>();
   const [provider, setProvider] = useState<ConnectedAccount["provider"]>();
   const [recoveries, setRecoveries] = useState<GmailRecovery[]>([]);
@@ -209,149 +219,139 @@ export function ConnectedAccounts({
   }
 
   return (
-    <>
-      <button
-        className="min-h-10 font-semibold text-primary hover:underline"
-        aria-haspopup="dialog"
-        onClick={() => {
-          dialog.current?.showModal();
-          reload((n) => n + 1);
-        }}
-      >
-        Forbundne konti
-      </button>
-      <dialog
-        ref={dialog}
-        aria-labelledby="accounts-title"
-        className="m-auto max-h-[90dvh] w-[min(32rem,94vw)] overflow-auto rounded-2xl bg-white text-sm text-ink shadow-card backdrop:bg-deep/50"
-      >
-        <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
-          <h2 id="accounts-title" className="text-xl font-semibold">
-            Forbundne konti
-          </h2>
-          <button className={secondary} onClick={() => dialog.current?.close()}>
-            Luk
-          </button>
-        </header>
-        <div className="grid gap-4 p-5">
-          <div aria-live="polite" className="grid gap-3">
-            {busy && <p>Forbinder…</p>}
-            {outcome && (
-              <p className="rounded-lg bg-panel p-3">
-                {outcome === "connected"
-                  ? (provider === "linkedin" ? "LinkedIn" : "Gmail") +
-                    "-kontoen er forbundet."
-                  : messages[outcome]}
+    <dialog
+      ref={dialog}
+      aria-labelledby="accounts-title"
+      className="m-auto max-h-[90dvh] w-[min(32rem,94vw)] overflow-auto rounded-2xl bg-white text-sm text-ink shadow-card backdrop:bg-deep/50"
+    >
+      <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+        <h2 id="accounts-title" className="text-xl font-semibold">
+          Indstillinger
+        </h2>
+        <button className={secondary} onClick={() => dialog.current?.close()}>
+          Luk
+        </button>
+      </header>
+      <div className="grid gap-4 p-5">
+        {children}
+        <h3 className="text-base font-semibold">Forbundne konti</h3>
+        <div aria-live="polite" className="grid gap-3">
+          {busy && <p>Forbinder…</p>}
+          {outcome && (
+            <p className="rounded-lg bg-panel p-3">
+              {outcome === "connected"
+                ? (provider === "linkedin" ? "LinkedIn" : "Gmail") +
+                  "-kontoen er forbundet."
+                : messages[outcome]}
+            </p>
+          )}
+          {failure && (
+            <div role="alert">
+              <p className="mb-2 text-danger">{failure}</p>
+              <button
+                className={secondary}
+                onClick={() => reload((n) => n + 1)}
+              >
+                Prøv igen
+              </button>
+            </div>
+          )}
+          {!rows && !failure && <p>Henter konti…</p>}
+          {rows?.length === 0 && !recoveries.length && !outcome && (
+            <p>Der er endnu ingen konti i dette arbejdsområde.</p>
+          )}
+          {rows?.map((row) => (
+            <article
+              key={row.id}
+              className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
+            >
+              <h4 className="max-w-full font-semibold wrap-anywhere">
+                {row.provider === "linkedin" ? "LinkedIn" : "Gmail"} ·{" "}
+                {row.displayName}
+              </h4>
+              <p
+                className={
+                  row.status === "active" ? "text-primary" : "text-muted"
+                }
+              >
+                {labels[row.status]}
+                {row.status === "active" && " · " + syncLabels[row.sync]}
               </p>
-            )}
-            {failure && (
-              <div role="alert">
-                <p className="mb-2 text-danger">{failure}</p>
-                <button
-                  className={secondary}
-                  onClick={() => reload((n) => n + 1)}
-                >
-                  Prøv igen
-                </button>
-              </div>
-            )}
-            {!rows && !failure && <p>Henter konti…</p>}
-            {rows?.length === 0 && !recoveries.length && !outcome && (
-              <p>Der er endnu ingen konti i dette arbejdsområde.</p>
-            )}
-            {rows?.map((row) => (
-              <article
-                key={row.id}
-                className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
-              >
-                <h3 className="max-w-full font-semibold wrap-anywhere">
-                  {row.provider === "linkedin" ? "LinkedIn" : "Gmail"} ·{" "}
-                  {row.displayName}
-                </h3>
-                <p
-                  className={
-                    row.status === "active" ? "text-primary" : "text-muted"
-                  }
-                >
-                  {labels[row.status]}
-                  {row.status === "active" && " · " + syncLabels[row.sync]}
-                </p>
-                {row.canSend && <p>Afsendelse tilladt</p>}
-                {row.sendingEnabled &&
-                  row.provider === "google" &&
-                  row.status === "active" &&
-                  !row.canSend && (
-                    <>
-                      <p>
-                        Gmail kræver ekstra adgang for at sende svar. Du
-                        beholder læseadgang.
-                      </p>
-                      <button
-                        disabled={busy}
-                        className={secondary}
-                        onClick={() => void connect({ upgrade: row.id })}
-                      >
-                        Tillad afsendelse
-                      </button>
-                    </>
-                  )}
-                {row.status === "reauth_required" && (
-                  <button
-                    disabled={busy}
-                    className={secondary}
-                    onClick={() => void connect({ reconnect: row.id })}
-                  >
-                    Genopret forbindelse
-                  </button>
+              {row.canSend && <p>Afsendelse tilladt</p>}
+              {row.sendingEnabled &&
+                row.provider === "google" &&
+                row.status === "active" &&
+                !row.canSend && (
+                  <>
+                    <p>
+                      Gmail kræver ekstra adgang for at sende svar. Du
+                      beholder læseadgang.
+                    </p>
+                    <button
+                      disabled={busy}
+                      className={secondary}
+                      onClick={() => void connect({ upgrade: row.id })}
+                    >
+                      Tillad afsendelse
+                    </button>
+                  </>
                 )}
-              </article>
-            ))}
-            {recoveries.map((option) => (
-              <article
-                key={option.id}
-                className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
-              >
-                <h3 className="max-w-full font-semibold wrap-anywhere">
-                  Gmail · {option.displayName}
-                </h3>
-                <p className="text-muted">
-                  Kontoen er endnu ikke forbundet. Vælg adgang til at læse dine
-                  Gmail-beskeder hos Google, og fortsæt.
-                </p>
+              {row.status === "reauth_required" && (
                 <button
                   disabled={busy}
                   className={secondary}
-                  onClick={() => void connect({ retry: option.id })}
+                  onClick={() => void connect({ reconnect: row.id })}
                 >
-                  Færdiggør forbindelse
+                  Genopret forbindelse
                 </button>
-              </article>
-            ))}
-          </div>
-          <p className="text-muted">
-            Brevra får læseadgang til din mail og henter op til 20 af de seneste
-            samtaler. Du godkender adgangen hos Google.
-          </p>
-          <button
-            disabled={busy}
-            onClick={() => void connect({ provider: "google" })}
-            className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
-          >
-            Forbind Gmail
-          </button>
-          <p className="text-muted">
-            Brevra henter tekst fra op til 20 af dine seneste private
-            en-til-en-samtaler på LinkedIn Classic. Du logger ind hos Unipile.
-          </p>
-          <button
-            disabled={busy}
-            onClick={() => void connect({ provider: "linkedin" })}
-            className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
-          >
-            Forbind LinkedIn
-          </button>
+              )}
+            </article>
+          ))}
+          {recoveries.map((option) => (
+            <article
+              key={option.id}
+              className="grid justify-items-start gap-2 rounded-xl border border-line p-4"
+            >
+              <h4 className="max-w-full font-semibold wrap-anywhere">
+                Gmail · {option.displayName}
+              </h4>
+              <p className="text-muted">
+                Kontoen er endnu ikke forbundet. Vælg adgang til at læse dine
+                Gmail-beskeder hos Google, og fortsæt.
+              </p>
+              <button
+                disabled={busy}
+                className={secondary}
+                onClick={() => void connect({ retry: option.id })}
+              >
+                Færdiggør forbindelse
+              </button>
+            </article>
+          ))}
         </div>
-      </dialog>
-    </>
+        <p className="text-muted">
+          Brevra får læseadgang til din mail og henter op til 20 af de seneste
+          samtaler. Du godkender adgangen hos Google.
+        </p>
+        <button
+          disabled={busy}
+          onClick={() => void connect({ provider: "google" })}
+          className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
+        >
+          Forbind Gmail
+        </button>
+        <p className="text-muted">
+          Brevra henter tekst fra op til 20 af dine seneste private
+          en-til-en-samtaler på LinkedIn Classic. Du logger ind hos Unipile.
+        </p>
+        <button
+          disabled={busy}
+          onClick={() => void connect({ provider: "linkedin" })}
+          className="rounded-xl bg-primary px-4 py-3 font-semibold text-white disabled:opacity-50"
+        >
+          Forbind LinkedIn
+        </button>
+      </div>
+    </dialog>
   );
 }

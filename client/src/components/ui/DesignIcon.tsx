@@ -5,17 +5,12 @@ const assets = {
   sparkles: ["BrevraV4IconNavSparkles", 19, 24],
   check: ["BrevraV4IconNavCheck", 19, 24],
   settings: ["BrevraV4IconNavSettings", 19, 24],
-  search: ["BrevraV4IconNavSearch", 17, 24],
   send: ["BrevraV4IconNavSend", 18, 24],
   chevron: ["BrevraV4IconNavChevron", 20, 24],
   mobileSettings: ["MobileSettingsGear", 20, 20],
   mobileSettingsBottom: ["MobileSettingsGearBottom", 19, 19],
   email: ["BrevraV4BrandEmail", 20, 24],
   linkedin: ["linkedin", 20, 20],
-  instagram: ["instagram", 20, 20],
-  messenger: ["BrevraV4BrandMessenger", 20, 24],
-  whatsapp: ["BrevraV4BrandWhatsapp", 20, 24],
-  sms: ["BrevraV4BrandSms", 20, 24],
 } as const;
 
 export type IconName = keyof typeof assets;

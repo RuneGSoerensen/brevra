@@ -219,13 +219,11 @@ function Thread({
           <ReplyComposer
             draft={sending.text}
             disabled={sending.busy}
-            hasAiDraft={false}
             onChange={sending.change}
             onSend={sending.manual}
-            onShowAssistant={showAssistant}
           />
         ) : row.needsSendPermission ? (
-          "Vælg Tillad afsendelse under Forbundne konti."
+          "Vælg Tillad afsendelse under Indstillinger > Forbundne konti."
         ) : (
           "Afsendelse er ikke tilgængelig."
         )}
@@ -235,6 +233,8 @@ function Thread({
 }
 
 type InboxContext = Context & {
+  onSettings: () => void;
+  logoutControl: React.ReactNode;
   edits: Map<string, EditBuffer>;
   replies: Map<string, ReplyState>;
   refreshInbox: () => void;
@@ -255,6 +255,8 @@ export function LiveInbox(props: InboxContext) {
 }
 
 function InboxView({
+  onSettings,
+  logoutControl,
   replies,
   refreshInbox,
   edits,
@@ -338,21 +340,19 @@ function InboxView({
   return (
     <main className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(300px,38%)_1fr] xl:grid-cols-[190px_minmax(260px,336fr)_minmax(320px,514fr)_minmax(240px,400fr)]">
       <Sidebar
-        live
+        onSettings={onSettings}
+        logoutControl={logoutControl}
         scope={scope}
         onScopeChange={(s) => {
           setScope(s);
           setFilter("all");
         }}
-        counts={{
-          needsReply: list.rows.filter((r) => r.needsReply).length,
-          drafts: 0,
-        }}
+        needsReplyCount={list.rows.filter((r) => r.needsReply).length}
       />
       <section
         className={`${view === "inbox" ? "flex" : "hidden"} min-h-0 min-w-0 flex-col border-r border-line bg-white md:flex`}
       >
-        <MobileInboxHeader />
+        <MobileInboxHeader onSettings={onSettings} />
         <header className="border-b border-line p-4">
           <h1 className="text-2xl font-semibold">Smart indbakke</h1>
           <div
@@ -434,7 +434,11 @@ function InboxView({
           )}
           <PageControls page={list} label="samtaler" />
         </div>
-        <MobileNavigation view={view} onViewChange={setView} />
+        <MobileNavigation
+          view={view}
+          onViewChange={setView}
+          onSettings={onSettings}
+        />
       </section>
       <section
         className={`${view === "conversation" ? "flex" : "hidden"} ${view !== "assistant" ? "md:flex" : ""} min-h-0 min-w-0 flex-col bg-white xl:flex`}
