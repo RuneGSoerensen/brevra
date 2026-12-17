@@ -370,10 +370,12 @@ export function sending(
   const handler: express.RequestHandler = async (req, res) => {
     const input: unknown = req.body;
     if (!valid(input) || Object.keys(req.query).length) {
+      console.warn("Reply blocked: invalid request");
       res.sendStatus(400);
       return;
     }
     if (!enabled()) {
+      console.warn("Reply blocked: sending disabled");
       res.sendStatus(403);
       return;
     }
@@ -382,11 +384,13 @@ export function sending(
       workspace: String(req.params.workspaceId),
       conversation: String(req.params.conversationId).toLowerCase(),
     };
+    let stage = "authorization";
     try {
       const first = await transaction(pool(), (db) =>
         authorize(db, scope, input),
       );
       if (first.outcome) {
+        console.info("Reply already recorded", first.outcome.status);
         res.json(first.outcome);
         return;
       }
@@ -398,6 +402,7 @@ export function sending(
       );
       if (recent.length >= 20) throw new Invalid(429);
       attempts.set(scope.owner, [...recent, Date.now()]);
+      stage = "provider verification";
       const send = await prepare(provider(), first.target).catch(
         async (error) => {
           if (
@@ -414,20 +419,28 @@ export function sending(
         },
       );
       if (!enabled() || res.destroyed) throw new Invalid(403);
+      stage = "claim";
       const claim = await transaction(pool(), (db) =>
         authorize(db, scope, input, first.target),
       );
       if (claim.outcome) {
+        console.info("Reply already recorded", claim.outcome.status);
         res.json(claim.outcome);
         return;
       }
       let externalId: string | undefined;
+      stage = "dispatch";
+      console.info("Dispatching reply", first.target.provider);
       try {
         externalId = await send();
+        stage = "recording provider acceptance";
         await finish(pool(), scope, input, claim.target, externalId);
+        console.info("Reply accepted by provider", first.target.provider);
         res.json({ status: "sent" });
       } catch (error) {
         const refused = !externalId && error instanceof Refused;
+        if (refused) console.warn("Reply refused by provider", error.reason);
+        else console.error("Reply outcome uncertain", { stage });
         const status = refused ? "failed" : "pending";
         const updated = await pool()
           .query(
@@ -447,7 +460,9 @@ export function sending(
         );
       }
     } catch (e) {
-      res.sendStatus(e instanceof Invalid ? e.status : 502);
+      const status = e instanceof Invalid ? e.status : 502;
+      console.warn("Reply operation failed", { stage, status });
+      res.sendStatus(status);
     }
   };
   return [

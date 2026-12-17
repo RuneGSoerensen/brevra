@@ -39,7 +39,11 @@ function record(value: unknown): value is Record<string, unknown> {
 export class UnipileError extends Error {}
 export class InvalidMailbox extends UnipileError {}
 
-export class Refused extends UnipileError {}
+export class Refused extends UnipileError {
+  constructor(readonly reason = "refused") {
+    super();
+  }
+}
 const sendScope = "https://www.googleapis.com/auth/gmail.send";
 const readScope = "https://www.googleapis.com/auth/gmail.readonly";
 
@@ -163,7 +167,7 @@ export function createUnipileClient(
               "429:api/too_many_requests",
             ].includes(response.status + ":" + e.type)
           )
-            throw new Refused();
+            throw new Refused(e.type);
         } else await response.body?.cancel();
         throw httpError(response.status);
       }
