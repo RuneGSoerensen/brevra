@@ -30,6 +30,8 @@ export const auth = createBrowserAuth();
 
 export class SessionRejectedError extends Error {}
 
+const verificationTimeoutMs = import.meta.env.PROD ? 90_000 : 8_000;
+
 export async function verifySession(
   token: string,
   signal: AbortSignal,
@@ -38,7 +40,7 @@ export async function verifySession(
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(verificationTimeoutMs)]),
   });
 
   if (response.status === 401) throw new SessionRejectedError();
