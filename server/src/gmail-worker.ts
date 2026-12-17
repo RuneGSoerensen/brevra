@@ -363,6 +363,7 @@ async function main() {
       );
     } else if (command === "start") {
       createUnipileClient();
+      console.log("Gmail and LinkedIn worker starting.");
       let stopping = false;
       for (const signal of ["SIGINT", "SIGTERM"])
         process.once(signal, () => {

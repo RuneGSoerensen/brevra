@@ -7,6 +7,7 @@
     "dev": "npm run build && concurrently --kill-others -n typescript,express \"tsc --watch --preserveWatchOutput\" \"node --env-file-if-exists=.env --watch dist/index.js\"",
     "build": "tsc",
     "start": "node --env-file-if-exists=.env dist/index.js",
+    "start:render": "concurrently --kill-others --kill-timeout 20000 -n api,worker \"node dist/index.js\" \"node dist/gmail-worker.js start\"",
     "db:check": "npm run build && node dist/check-db.js",
     "unipile:check": "npm run build && node --env-file-if-exists=.env dist/check-unipile.js",
     "test": "npm run build && node --test dist/auth.test.js dist/workspaces.test.js dist/conversations.test.js dist/ai/replies.test.js dist/integrations/unipile/client.test.js dist/integrations/unipile/linkedin.test.js dist/gmail-sync.test.js dist/gmail-webhook.test.js",
