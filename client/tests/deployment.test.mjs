@@ -2,47 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "vite";
 
-test("Vercel rewrites only API paths to the configured HTTPS origin", async (t) => {
-  const previous = process.env.BREVRA_API_ORIGIN;
-  t.after(() => {
-    if (previous === undefined) delete process.env.BREVRA_API_ORIGIN;
-    else process.env.BREVRA_API_ORIGIN = previous;
-  });
+import config from "../vercel.json" with { type: "json" };
 
-  for (const [index, origin] of [
-    "https://api.example.test",
-    "https://another-api.example.test/",
-  ].entries()) {
-    process.env.BREVRA_API_ORIGIN = origin;
-    const { config } = await import(`../vercel.ts?valid=${index}`);
-    assert.deepEqual(config, {
-      rewrites: [
-        {
-          source: "/api/:path*",
-          destination: new URL(origin).origin + "/api/:path*",
-        },
-      ],
-    });
-  }
-
-  for (const [index, origin] of [
-    undefined,
-    "",
-    "not-a-url",
-    "http://api.example.test",
-    "https://user:password@api.example.test",
-    "https://api.example.test/api",
-    "https://api.example.test/other/..",
-    "https://api.example.test?",
-    "https://api.example.test#",
-  ].entries()) {
-    if (origin === undefined) delete process.env.BREVRA_API_ORIGIN;
-    else process.env.BREVRA_API_ORIGIN = origin;
-    await assert.rejects(
-      import(`../vercel.ts?invalid=${index}`),
-      /BREVRA_API_ORIGIN/,
-    );
-  }
+test("Vercel rewrites only API paths to the Render service", () => {
+  assert.deepEqual(config.rewrites, [
+    {
+      source: "/api/:path*",
+      destination: "https://brevra.onrender.com/api/:path*",
+    },
+  ]);
+  assert.equal(config.headers, undefined);
+  assert.equal(config.routes, undefined);
 });
 
 for (const mode of ["development", "production"]) {
