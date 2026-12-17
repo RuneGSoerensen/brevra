@@ -25,6 +25,11 @@ export function describeDatabaseError(error: unknown): string {
       return "Database authentication failed. Check DB_USER and DB_PASSWORD.";
     case "3D000":
       return "Database not found. Check DB_NAME.";
+    case "42P01":
+    case "42703":
+      return "Database schema does not match the application. Check the applied migrations.";
+    case "42501":
+      return "Database permission denied. Check the privileges of DB_USER.";
     case "ENOTFOUND":
     case "EAI_AGAIN":
     case "ECONNREFUSED":

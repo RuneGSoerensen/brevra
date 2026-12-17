@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler } from "express";
 import { requireAuth, type VerifyAccessToken } from "./auth.js";
+import { describeDatabaseError } from "./db.js";
 import type { workspaceStore } from "./workspaces.js";
 
 import { conversationRoutes, uuid } from "./conversation-routes.js";
@@ -95,6 +96,7 @@ export function workspaceRoutes(
       res.status(400).json({ error: "Invalid workspace ID" });
       return;
     }
+    console.error(`Workspace operation failed. ${describeDatabaseError(error)}`);
     res.status(500).json({ error: "Workspace operation failed" });
   };
   router.use(handleError);
