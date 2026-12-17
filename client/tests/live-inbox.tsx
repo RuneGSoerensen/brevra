@@ -256,6 +256,7 @@ async function run() {
     await act(async () =>
       root.render(
         <WorkspaceInbox
+          logoutControl={<button type="button">Log ud</button>}
           key={user}
           userId={user}
           token="fixture"
@@ -307,6 +308,30 @@ async function run() {
       container.querySelectorAll<HTMLButtonElement>("fieldset button"),
     ).find((button) => button.textContent?.startsWith(label))!;
   const mobile = location.pathname === "/mobile";
+  const openSettings = async () => {
+    const trigger = Array.from(container.querySelectorAll("button")).find(
+      (button) =>
+        button.textContent === "Indstillinger" && button.getClientRects().length,
+    );
+    check(trigger, "Visible settings button");
+    await act(async () => trigger!.click());
+    check(
+      container.querySelector("dialog")?.open &&
+        container.querySelector("dialog h3")?.textContent === "Forbundne konti",
+      "Settings shows connected accounts",
+    );
+  };
+  await openSettings();
+  const logoutButtons = Array.from(container.querySelectorAll("button")).filter(
+    (button) =>
+      button.textContent === "Log ud" && button.getClientRects().length,
+  );
+  check(
+    logoutButtons.length === 1 &&
+      Boolean(logoutButtons[0].closest("aside")) === !mobile,
+    "Logout is visible once and in the desktop sidebar",
+  );
+  await click("Luk");
   const assistant = () =>
     container.querySelector<HTMLElement>('aside[aria-label="AI-assistent"]')!;
   const visible = (el: HTMLElement) => el.getClientRects().length > 0;
@@ -529,10 +554,11 @@ async function run() {
       !text().includes("Historik"),
     "Restored owned workspace",
   );
-  const select = container.querySelector("select")!;
+  await openSettings();
+  const select = () => container.querySelector("dialog select")!;
   await act(async () => {
-    select.value = "a";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    select().value = "a";
+    select().dispatchEvent(new Event("change", { bubbles: true }));
   });
   check(text().includes("Historik Samtale 0"), "Workspace switch");
   await click("Samtale 0");
@@ -620,7 +646,8 @@ async function run() {
   check(!text().includes("Send godkendt svar"), "Retired draft");
   await typeReply("private");
 
-  await click("Forbundne konti");
+  if (mobile) await click("Tilbage til indbakken");
+  await openSettings();
   check(
     text().includes("one@example.test") && text().includes("Login påkrævet"),
     "Gmail accounts",
@@ -629,9 +656,10 @@ async function run() {
   await click("Luk");
   await act(async () => control("Behandlet").click());
   await click("Generer svar");
+  await openSettings();
   await act(async () => {
-    select.value = "b";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    select().value = "b";
+    select().dispatchEvent(new Event("change", { bubbles: true }));
   });
   check(!composer(), "Workspace isolation");
   await act(async () => finishUpdate?.());
@@ -648,7 +676,7 @@ async function run() {
     !text().includes("Uddrag") && !text().includes("Historik"),
     "Workspace isolation",
   );
-  await click("Forbundne konti");
+  await openSettings();
   check(
     !text().includes("one@example.test") && text().includes("ingen konti"),
     "Account isolation",
@@ -669,9 +697,11 @@ async function run() {
   );
   let navigated = "";
   const accountPanel = async (id: string) => {
+    const settings = React.createRef<{ open: () => void }>();
     await act(async () =>
       root.render(
         <ConnectedAccounts
+          settingsRef={settings}
           key={id}
           api={inboxApi("fixture", unauthorized)}
           userId="fourth"
@@ -683,7 +713,7 @@ async function run() {
         />,
       ),
     );
-    await click("Forbundne konti");
+    await act(async () => settings.current!.open());
   };
   await accountPanel("connect");
   check(text().includes("LinkedIn · Ida Test"), "LinkedIn account label");
@@ -718,7 +748,7 @@ async function run() {
   );
   await click("Luk");
   connection = "connected";
-  await click("Forbundne konti");
+  await openSettings();
   check(
     text().includes("Gmail-kontoen er forbundet") &&
       text().includes("Synkroniserer"),
@@ -729,7 +759,7 @@ async function run() {
   const before = inboxLoads();
   sync = "ready";
   await click("Luk");
-  await click("Forbundne konti");
+  await openSettings();
   check(
     text().includes("Forbundet · Klar") && inboxLoads() > before,
     "Refresh after import",
